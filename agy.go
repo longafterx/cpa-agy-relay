@@ -389,6 +389,10 @@ func discoverModels(cfg pluginConfig) []modelInfo {
 
 func builtinCatalog() ([]modelInfo, map[string]string) {
 	models := standardBuiltinModels()
+	if providerID != "agy" {
+		// Keep bare Flash aliases with their existing providers in a shared CPA instance.
+		return models[:1], map[string]string{models[0].ID: ""}
+	}
 	nativeByID := map[string]string{
 		providerID + "/default":           "",
 		"antigravity/default":             "",

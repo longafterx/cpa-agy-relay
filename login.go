@@ -204,7 +204,7 @@ func accountsDirFor(cfg pluginConfig) (string, error) {
 	if err != nil || home == "" {
 		return "", errors.New("cannot determine a directory for account homes; set accounts_dir")
 	}
-	return filepath.Join(home, ".agy-accounts"), nil
+	return filepath.Join(home, "."+providerID+"-accounts"), nil
 }
 
 func startAgyLogin(cfg pluginConfig) (authLoginStartResponse, error) {
@@ -458,10 +458,10 @@ func newAccountAuth(s *loginSession, authDir string) authData {
 	if email == "" {
 		email = s.name
 	}
-	fileName := "antigravity-" + sanitizeEmailForFilename(email) + ".json"
+	fileName := accountFilePrefix() + sanitizeEmailForFilename(email) + ".json"
 	if authDir != "" {
 		if _, err := os.Stat(filepath.Join(authDir, fileName)); err == nil {
-			fileName = "antigravity-" + sanitizeEmailForFilename(email) + "-" + s.name + ".json"
+			fileName = accountFilePrefix() + sanitizeEmailForFilename(email) + "-" + s.name + ".json"
 		}
 	}
 	meta := map[string]any{"type": providerID, "email": email, "label": email, "home": s.home, "disabled": false}
@@ -476,7 +476,8 @@ func newAccountAuth(s *loginSession, authDir string) authData {
 //go:embed accounts_page.html
 var accountsPageHTML []byte
 
-const accountsManagementPath = "/agy/accounts"
+var accountsManagementPath = "/" + providerID + "/accounts"
+
 const accountsResourcePath = "/accounts"
 
 type accountReport struct {
@@ -574,12 +575,13 @@ func markAccountLimitsStale(cfg pluginConfig) {
 }
 
 func accountsPageResponse() managementResponse {
+	provider, _ := json.Marshal(providerID)
 	return managementResponse{
 		StatusCode: http.StatusOK,
 		Headers: http.Header{
 			"Content-Type":  []string{"text/html; charset=utf-8"},
 			"Cache-Control": []string{"no-store"},
 		},
-		Body: bytes.Clone(accountsPageHTML),
+		Body: bytes.ReplaceAll(accountsPageHTML, []byte("__PROVIDER_JSON__"), provider),
 	}
 }

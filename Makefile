@@ -1,6 +1,7 @@
 BINARY := cliproxy-antigravity
 VERSION ?= 0.7.1
 DIST ?= dist
+SEED_LDFLAGS = -s -w -X main.pluginID=cliproxy-antigravity-seed -X main.providerID=agy-seed -X main.pluginDisplayName=CLIProxy-Antigravity-Seed -X main.defaultMode=acp -X main.pluginVersion=$(VERSION)-seed.3
 UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
 
@@ -34,7 +35,7 @@ ifeq ($(GOARCH),)
   endif
 endif
 
-.PHONY: fmt test build build-seed smoke clean package
+.PHONY: fmt test test-seed build build-seed smoke clean package
 
 fmt:
 	gofmt -w *.go scripts/*.go
@@ -45,9 +46,12 @@ test:
 build:
 	CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-X main.pluginVersion=$(VERSION)" -o $(BINARY).$(EXT) .
 
+test-seed:
+	go test -race -ldflags="$(SEED_LDFLAGS)" -run '^(TestSeedBuildRegistration|TestAgyLoginFlow)$$' .
+
 build-seed:
 	CGO_ENABLED=1 go build -trimpath -buildmode=c-shared \
-		-ldflags="-s -w -X main.pluginID=cliproxy-antigravity-seed -X main.providerID=agy-seed -X main.pluginDisplayName=CLIProxy-Antigravity-Seed -X main.pluginVersion=$(VERSION)-seed.2" \
+		-ldflags="$(SEED_LDFLAGS)" \
 		-o cliproxy-antigravity-seed.$(EXT) .
 
 smoke: build

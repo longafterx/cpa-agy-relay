@@ -8,6 +8,13 @@ import (
 	"sync"
 )
 
+func accountFilePrefix() string {
+	if providerID == "agy" {
+		return "antigravity-"
+	}
+	return providerID + "-"
+}
+
 // ensureAuthFile ensures an auth file for the agy provider is present in CLIProxyAPI's
 // auth-dir so the credential and quota card are displayed in CLIProxyAPI's management UI.
 // With accounts_dir set, every signed-in account home in it gets its own auth file,
@@ -40,7 +47,7 @@ func ensureAuthFile(configYAML []byte, cfg pluginConfig) {
 			continue
 		}
 		if len(strings.TrimSpace(string(data))) == 0 {
-			if strings.HasPrefix(strings.ToLower(entry.Name()), "antigravity") || strings.HasPrefix(strings.ToLower(entry.Name()), "agy") {
+			if providerID == "agy" && (strings.HasPrefix(strings.ToLower(entry.Name()), "antigravity") || strings.HasPrefix(strings.ToLower(entry.Name()), "agy")) {
 				emptyCandidate = filePath
 			}
 			continue
@@ -64,7 +71,7 @@ func ensureAuthFile(configYAML []byte, cfg pluginConfig) {
 
 	// The process HOME account is only added when no agy auth file exists yet. With accounts_dir
 	// set it must also be signed in, so an unused default home does not join the rotation.
-	if hasAgyAuth {
+	if hasAgyAuth || providerID != "agy" {
 		return
 	}
 	if cfg.AccountsDir != "" {
@@ -83,7 +90,7 @@ func ensureAuthFile(configYAML []byte, cfg pluginConfig) {
 	targetPath := emptyCandidate
 	if targetPath == "" {
 		safeEmail := sanitizeEmailForFilename(email)
-		targetPath = filepath.Join(authDir, "antigravity-"+safeEmail+".json")
+		targetPath = filepath.Join(authDir, accountFilePrefix()+safeEmail+".json")
 	}
 	writeAgyAuthFile(targetPath, email, "")
 }
@@ -107,9 +114,9 @@ func syncAccountAuthFiles(authDir, accountsDir string, knownHomes map[string]boo
 		if email == "" {
 			email = entry.Name()
 		}
-		targetPath := filepath.Join(authDir, "antigravity-"+sanitizeEmailForFilename(email)+".json")
+		targetPath := filepath.Join(authDir, accountFilePrefix()+sanitizeEmailForFilename(email)+".json")
 		if _, errStat := os.Stat(targetPath); errStat == nil {
-			targetPath = filepath.Join(authDir, "antigravity-"+sanitizeEmailForFilename(email)+"-"+sanitizeEmailForFilename(entry.Name())+".json")
+			targetPath = filepath.Join(authDir, accountFilePrefix()+sanitizeEmailForFilename(email)+"-"+sanitizeEmailForFilename(entry.Name())+".json")
 			if _, errStat := os.Stat(targetPath); errStat == nil {
 				continue
 			}

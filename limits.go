@@ -341,7 +341,7 @@ func mergeHeaders(dst, src http.Header) {
 	}
 }
 
-const limitsManagementPath = "/agy/limits"
+var limitsManagementPath = "/" + providerID + "/limits"
 
 // Management API wire types. The host's structs carry no json tags, so Go field names are the keys.
 type managementRegistrationResponse struct {

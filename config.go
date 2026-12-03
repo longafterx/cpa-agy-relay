@@ -37,6 +37,9 @@ type pluginConfig struct {
 	AccountHome string
 }
 
+// build-seed sets this to modeACP at link time. Explicit mode configuration wins.
+var defaultMode = modePrint
+
 func defaultConfig() pluginConfig {
 	return pluginConfig{
 		BinaryPath:              "agy",
@@ -46,7 +49,7 @@ func defaultConfig() pluginConfig {
 		MaxPromptBytes:          defaultMaxPromptBytes,
 		MaxPromptAction:         promptActionStage,
 		StreamKeepaliveInterval: defaultStreamKeepalive,
-		Mode:                    modePrint,
+		Mode:                    defaultMode,
 	}
 }
 

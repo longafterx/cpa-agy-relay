@@ -33,8 +33,8 @@ Google Antigravity
 
 **v0.1** features:
 
-- `mode: print` (default): one-shot `agy -p` execution with signed account-bound conversation resumption (`agy.v1.*`), cross-account replay/handoff, and `max_prompt_bytes` oversized prompt staging
-- `mode: acp` (opt-in): resident `agy acp` stdio server per account home with transcript-fingerprinted session reuse for prompt cache hits, plus audio/video/file attachment support (`input_audio`, `video_url`, `file`)
+- `mode: print` (standard build default): one-shot `agy -p` execution with signed account-bound conversation resumption (`agy.v1.*`), cross-account replay/handoff, and `max_prompt_bytes` oversized prompt staging
+- `mode: acp` (seed build default): resident `agy acp` stdio server per account home with transcript-fingerprinted session reuse for prompt cache hits, plus audio/video/file attachment support (`input_audio`, `video_url`, `file`)
 - OpenAI Chat Completions-compatible text, vision, and multimodal requests
 - Non-streaming responses through `agy --output-format json` or `agy acp`
 - Streaming responses through `agy --output-format stream-json` or `agy acp` (`agent_message_chunk`)
@@ -299,7 +299,7 @@ The prompt is piped directly to `agy`'s standard input rather than passed as a c
 | `max_prompt_bytes` | `150000` | Threshold in bytes above which `max_prompt_action` triggers (`stage` in `mode: print` and `conversation_id` turns, or `error` in both `print` and `acp` modes), instead of letting `agy` truncate the prompt tail (`0` disables). `agy` accepts roughly 190–198 KB of inline prompt on the tested version and drops the tail beyond it, which loses the newest user turn. In print mode, file staging requires the active agy permission mode to allow reading the staged path (auto mode does since 1.5.14; `ask` rules or older CLIs may block it), reports `agy_prompt_bytes` / `agy_prompt_staged_bytes` (metadata) and `X-AGY-Prompt-Bytes` / `X-AGY-Prompt-Staged` (headers), and validates a private staging root (`0700` owned by the current user on Unix; inside `%LOCALAPPDATA%` or the user profile on Windows — if `TEMP`/`TMP` points at a shared directory, staging refuses to run). |
 | `max_prompt_action` | `stage` | Action when a built prompt exceeds `max_prompt_bytes`: `stage` (default, write to a private temp file for `agy` to read in `mode: print`) or `error` (reject with non-retryable HTTP `413` `request_scoped` so the client compacts before retrying). Ignored when `max_prompt_bytes` is `0`. |
 | `stream_keepalive_interval` | `15s` | Optional duration (minimum `15s`; `0s` disables) to emit no-op streaming content deltas (`""`) while waiting on `agy` after turn initialization, preventing idle client or reverse-proxy timeouts on long staged turns. |
-| `mode` | `print` | Execution mode: `print` (default, spawns `agy -p` per request) or `acp` (keeps a resident `agy acp` process per enabled account home, reuses matching sessions by transcript fingerprint to hit Antigravity's prompt cache, and supports `input_audio`, `video_url`, and `file` attachments). Requests carrying a `conversation_id` stay on `print` mode. |
+| `mode` | `acp` (seed), `print` (standard) | Execution mode: `print` (spawns `agy -p` per request) or `acp` (keeps a resident `agy acp` process per enabled account home, reuses matching sessions by transcript fingerprint to hit Antigravity's prompt cache, and supports `input_audio`, `video_url`, and `file` attachments). Requests carrying a `conversation_id` stay on `print` mode. |
 | `conv_debug_file` | empty | Optional JSONL log file path for troubleshooting ACP session lookup/store fingerprints (contains message excerpts; enable only during short debugging sessions). |
 | `accounts_dir` | empty | Directory holding one agy home per account. Accounts added from the panel go here (`~/.agy-accounts` when empty). See [Multiple accounts](#multiple-accounts). |
 
@@ -431,7 +431,7 @@ CGO_ENABLED=1 go test -v ./...
 make smoke
 ```
 
-Run `make build-seed` to build the separately named test library. In a dedicated CPA instance, configure `plugins.configs.cliproxy-antigravity-seed.mode` as `acp`, use the auth type `agy-seed`, and select models such as `agy-seed/gemini-4-neon`.
+Run `make build-seed` to build the separately named test library. The seed build defaults to `acp` and accepts an explicit `mode: print` override. In an existing CPA instance, configure its own `accounts_dir` under `plugins.configs.cliproxy-antigravity-seed`. Use the management panel’s OAuth login for `agy-seed`, then select `agy-seed/gemini-4-neon`. The plugin creates `agy-seed-*.json` credentials after login and exposes its account list at `/v0/management/agy-seed/accounts`.
 
 No third-party Go dependencies are required for the plugin itself.
 

@@ -44,7 +44,7 @@ func setupFakeLogin(t *testing.T) (pluginConfig, string) {
 func writeCallback(t *testing.T, authDir, state, code, errMsg string) {
 	t.Helper()
 	data, _ := json.Marshal(map[string]string{"code": code, "state": state, "error": errMsg})
-	if err := os.WriteFile(filepath.Join(authDir, ".oauth-agy-"+state+".oauth"), data, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(authDir, ".oauth-"+providerID+"-"+state+".oauth"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -83,13 +83,17 @@ func TestAgyLoginFlow(t *testing.T) {
 		t.Fatalf("status = %#v", resp)
 	}
 	home, _ := resp.Auth.Metadata["home"].(string)
-	if resp.Auth.Provider != "agy" || resp.Auth.FileName != "antigravity-new@example.com.json" || resp.Auth.Label != "new@example.com" {
+	wantFile := "antigravity-new@example.com.json"
+	if providerID == "agy-seed" {
+		wantFile = "agy-seed-new@example.com.json"
+	}
+	if resp.Auth.Provider != providerID || resp.Auth.FileName != wantFile || resp.Auth.Label != "new@example.com" {
 		t.Fatalf("auth = %#v", resp.Auth)
 	}
 	if filepath.Dir(home) != cfg.AccountsDir || !accountSignedIn(home) {
 		t.Fatalf("account home %q is not a signed-in home under %q", home, cfg.AccountsDir)
 	}
-	if _, err := os.Stat(filepath.Join(authDir, ".oauth-agy-"+start.State+".oauth")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(authDir, ".oauth-"+providerID+"-"+start.State+".oauth")); !os.IsNotExist(err) {
 		t.Fatal("callback file should be consumed")
 	}
 	if resp := pollAgyLogin(start.State, authDir); resp.Status != "error" {
@@ -232,5 +236,43 @@ func TestFindLoginURLPrefersHyperlinkTarget(t *testing.T) {
 	}
 	if got := findLoginURL([]byte("open " + full + "\n")); got != full {
 		t.Fatalf("findLoginURL without hyperlink = %q, want %q", got, full)
+	}
+}
+
+func TestSeedBuildRegistration(t *testing.T) {
+	if providerID != "agy-seed" {
+		t.Skip("run make test-seed for the seed build")
+	}
+	cfg, err := parsePluginConfig(nil)
+	if err != nil || cfg.Mode != modeACP || !useACP(cfg, agyOptions{}) {
+		t.Fatalf("seed default mode = %q, err = %v", cfg.Mode, err)
+	}
+	override, err := parsePluginConfig([]byte("mode: print"))
+	if err != nil || override.Mode != modePrint {
+		t.Fatalf("explicit print override = %q, err = %v", override.Mode, err)
+	}
+	found := false
+	for _, field := range pluginRegistration().Metadata.ConfigFields {
+		if field.Name == "mode" {
+			found = field.Default == modeACP
+		}
+	}
+	if !found || accountsManagementPath != "/agy-seed/accounts" || limitsManagementPath != "/agy-seed/limits" {
+		t.Fatal("wrong seed management registration")
+	}
+	html := string(accountsPageResponse().Body)
+	if !strings.Contains(html, `const PROVIDER = "agy-seed"`) || strings.Contains(html, "__PROVIDER_JSON__") {
+		t.Fatal("seed account page is bound to the wrong OAuth provider")
+	}
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "antigravity-existing.json")
+	if err := os.WriteFile(legacy, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ensureAuthFile([]byte("auth-dir: "+dir), cfg)
+	files, err := os.ReadDir(dir)
+	b, readErr := os.ReadFile(legacy)
+	if err != nil || readErr != nil || len(files) != 1 || len(b) != 0 {
+		t.Fatalf("seed registration changed existing credentials: %v, %v", err, readErr)
 	}
 }

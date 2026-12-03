@@ -81,8 +81,8 @@
   <div id="message" class="msg hidden" role="status"></div>
   <div id="accessNote" class="panel hidden">
     <h2>Connect to CLIProxyAPI</h2>
-    <p>Account details and controls are available from the Antigravity accounts sidebar after signing in to the management panel.</p>
-    <a href="/management.html" target="_top">Open the management panel</a>
+    <p>Sign in to the management panel and select this plugin on the OAuth login page to add an account.</p>
+    <a href="/management.html#/oauth" target="_top">Open OAuth login</a>
   </div>
 
   <div id="addPanel" class="panel hidden">
@@ -127,13 +127,14 @@
 
 <script>
 (() => {
-  const PROVIDER = 'agy';
+  const PROVIDER = __PROVIDER_JSON__;
   const AUTH_STORE = 'cli-proxy-auth';
   const ENC_PREFIX = 'enc::v2::';
   const LEGACY_ENC_PREFIX = 'enc::v1::';
   const PRIVACY_STORE = 'agy-accounts-hide-email';
   const $ = (id) => document.getElementById(id);
-  const parentOrigin = window.parent !== window
+  // The legacy panel bridge routes its account operations to the agy provider.
+  const parentOrigin = PROVIDER === 'agy' && window.parent !== window
     ? new URLSearchParams(location.hash.slice(1)).get('agy-panel')
     : null;
   let login = null;
@@ -232,7 +233,7 @@
     // Legacy panel fallback. Account mutations still use the host's protected APIs.
     switch (action) {
       case 'list':
-        return directRequest('GET', '/v0/management/agy/accounts' + (params.refresh ? '?refresh=1' : ''));
+        return directRequest('GET', '/v0/management/' + PROVIDER + '/accounts' + (params.refresh ? '?refresh=1' : ''));
       case 'set-disabled':
         return directRequest('PATCH', '/v8/management/credentials/status', { name: params.file, disabled: params.disabled });
       case 'remove':
