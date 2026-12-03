@@ -49,7 +49,7 @@ func ensureAuthFile(configYAML []byte, cfg pluginConfig) {
 			Type string `json:"type"`
 			Home string `json:"home"`
 		}
-		if errParse := json.Unmarshal(data, &meta); errParse == nil && strings.EqualFold(meta.Type, "agy") {
+		if errParse := json.Unmarshal(data, &meta); errParse == nil && strings.EqualFold(meta.Type, providerID) {
 			hasAgyAuth = true
 			if home, errHome := validateWorkdir(meta.Home); errHome == nil && home != "" {
 				knownHomes[home] = true
@@ -122,7 +122,7 @@ func syncAccountAuthFiles(authDir, accountsDir string, knownHomes map[string]boo
 
 func writeAgyAuthFile(path, email, home string) bool {
 	content := map[string]any{
-		"type":     "agy",
+		"type":     providerID,
 		"email":    email,
 		"label":    email,
 		"disabled": false,

@@ -37,7 +37,7 @@ while IFS= read -r line; do
   method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
   case "$method" in
     initialize)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.20"}}}\n' "$id"
       ;;
     session/new)
       session_n=$((session_n + 1))
@@ -52,7 +52,19 @@ while IFS= read -r line; do
       printf '%s\n' "$line" >> "$ACP_PROMPT_LOG"
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp ok (%s)"}}}}\n' "$sid" "$sid"
+      case "$line" in
+        *'This message continues in the next one.'*)
+          seed_id="$id"
+          continue
+          ;;
+      esac
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":4,"cachedReadTokens":5,"thoughtTokens":1}}}\n' "$id"
+      ;;
+    session/cancel)
+      if [ -n "$seed_id" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$seed_id"
+        seed_id=""
+      fi
       ;;
     session/close)
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
@@ -321,22 +333,32 @@ func TestACPPermissionRequestDenialAndAllow(t *testing.T) {
 	denyClient.answerAgentRequest(acpMessage{
 		ID:     json.RawMessage("1"),
 		Method: "session/request_permission",
-		Params: json.RawMessage(`{"options":[{"optionId":"allow-once","kind":"allow_once"}]}`),
+		Params: json.RawMessage(`{"sessionId":"active","options":[{"optionId":"allow-once","kind":"allow_once"}]}`),
 	})
 	if !strings.Contains(buf.String(), `"outcome":"cancelled"`) {
 		t.Fatalf("expected cancelled permission outcome, got %s", buf.String())
 	}
 
 	buf.Reset()
-	allowClient := &acpClient{in: nopWriteCloserBuf{&buf}, skipPermissions: true}
+	allowClient := &acpClient{in: nopWriteCloserBuf{&buf}, skipPermissions: true, seeding: map[string]bool{"seeding": true}}
 	allowClient.answerAgentRequest(acpMessage{
 		ID:     json.RawMessage("2"),
 		Method: "session/request_permission",
-		Params: json.RawMessage(`{"options":[{"optionId":"allow-once","kind":"allow_once"}]}`),
+		Params: json.RawMessage(`{"sessionId":"active","options":[{"optionId":"allow-once","kind":"allow_once"}]}`),
 	})
 	if !strings.Contains(buf.String(), `"optionId":"allow-once"`) {
 		t.Fatalf("expected selected allow option, got %s", buf.String())
 	}
+
+	buf.Reset()
+	allowClient.answerAgentRequest(acpMessage{
+		ID: json.RawMessage("3"), Method: "session/request_permission",
+		Params: json.RawMessage(`{"sessionId":"seeding","options":[{"optionId":"allow-once","kind":"allow_once"}]}`),
+	})
+	if !strings.Contains(buf.String(), `"outcome":"cancelled"`) {
+		t.Fatalf("permission on intermediate prompt: %s", buf.String())
+	}
+
 }
 
 type nopWriteCloser struct{}

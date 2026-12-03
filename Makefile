@@ -34,7 +34,7 @@ ifeq ($(GOARCH),)
   endif
 endif
 
-.PHONY: fmt test build smoke clean package
+.PHONY: fmt test build build-seed smoke clean package
 
 fmt:
 	gofmt -w *.go scripts/*.go
@@ -44,6 +44,11 @@ test:
 
 build:
 	CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-X main.pluginVersion=$(VERSION)" -o $(BINARY).$(EXT) .
+
+build-seed:
+	CGO_ENABLED=1 go build -trimpath -buildmode=c-shared \
+		-ldflags="-s -w -X main.pluginID=cliproxy-antigravity-seed -X main.providerID=agy-seed -X main.pluginDisplayName=CLIProxy-Antigravity-Seed -X main.pluginVersion=$(VERSION)-seed.2" \
+		-o cliproxy-antigravity-seed.$(EXT) .
 
 smoke: build
 	EXPECTED_PLUGIN_VERSION="$(VERSION)" python3 scripts/abi_smoke.py ./$(BINARY).$(EXT)
@@ -55,4 +60,4 @@ package:
 	go run scripts/package-release.go -library $(DIST)/$(BINARY).$(EXT) -archive $(DIST)/$(BINARY)_$(VERSION)_$(GOOS)_$(GOARCH).zip -checksum $(DIST)/$(BINARY)_$(VERSION)_$(GOOS)_$(GOARCH).zip.sha256
 
 clean:
-	rm -rf $(BINARY).so $(BINARY).dylib $(BINARY).dll $(BINARY).h $(DIST)
+	rm -rf $(BINARY).so $(BINARY).dylib $(BINARY).dll $(BINARY).h cliproxy-antigravity-seed.$(EXT) cliproxy-antigravity-seed.h $(DIST)

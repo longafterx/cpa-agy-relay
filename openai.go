@@ -917,7 +917,7 @@ func openAIUsage(usage agyUsage) map[string]any {
 
 func displayModel(model string) string {
 	if strings.TrimSpace(model) == "" {
-		return "agy/default"
+		return providerID + "/default"
 	}
 	return model
 }

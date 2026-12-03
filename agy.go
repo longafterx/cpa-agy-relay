@@ -330,11 +330,11 @@ func reconcileAccounts() {
 func standardBuiltinModels() []modelInfo {
 	return []modelInfo{
 		{
-			ID:                         "agy/default",
+			ID:                         providerID + "/default",
 			Object:                     "model",
 			OwnedBy:                    "google-antigravity-cli",
 			DisplayName:                "Antigravity CLI (default model)",
-			Name:                       "agy/default",
+			Name:                       providerID + "/default",
 			Description:                "Uses the default model selected by the installed official agy CLI.",
 			SupportedGenerationMethods: []string{"chat"},
 			UserDefined:                true,
@@ -390,7 +390,7 @@ func discoverModels(cfg pluginConfig) []modelInfo {
 func builtinCatalog() ([]modelInfo, map[string]string) {
 	models := standardBuiltinModels()
 	nativeByID := map[string]string{
-		"agy/default":                     "",
+		providerID + "/default":           "",
 		"antigravity/default":             "",
 		"default":                         "",
 		"Antigravity CLI (default model)": "",
@@ -530,16 +530,16 @@ func mergeDiscoveredNativeMap(nativeByID, mapping map[string]string) {
 	// map iteration order never lets a display label overwrite a clean base slug.
 	for id, native := range mapping {
 		nativeByID[id] = native
-		slug := strings.TrimPrefix(id, "agy/")
+		slug := strings.TrimPrefix(id, providerID+"/")
 		nativeByID[slug] = native
 		nativeByID["antigravity/"+slug] = native
 	}
 	for id := range mapping {
-		slug := strings.TrimPrefix(id, "agy/")
+		slug := strings.TrimPrefix(id, providerID+"/")
 		baseSlug := stripEffortSuffix(slug)
 		if baseSlug != slug {
 			nativeByID[baseSlug] = baseSlug
-			nativeByID["agy/"+baseSlug] = baseSlug
+			nativeByID[providerID+"/"+baseSlug] = baseSlug
 			nativeByID["antigravity/"+baseSlug] = baseSlug
 		}
 	}
@@ -616,7 +616,7 @@ func parseAgyModelLines(output string) ([]modelInfo, map[string]string) {
 			name = humanizeModelName(slug)
 		}
 
-		id := "agy/" + slug
+		id := providerID + "/" + slug
 		if _, exists := byID[id]; !exists {
 			byID[id] = modelInfo{
 				ID:                         id,
@@ -634,7 +634,7 @@ func parseAgyModelLines(output string) ([]modelInfo, map[string]string) {
 
 		baseSlug := stripEffortSuffix(slug)
 		if baseSlug != slug {
-			baseID := "agy/" + baseSlug
+			baseID := providerID + "/" + baseSlug
 			baseName := stripEffortLabel(name)
 			if baseName == "" || baseName == baseSlug || looksLikeModelSlug(baseName) {
 				baseName = humanizeModelName(baseSlug)
@@ -704,7 +704,7 @@ func resolveNativeModel(model string, cfg pluginConfig) string {
 func resolveNativeModelWithDiscovery(model string, cfg pluginConfig, discover bool) string {
 	cleanModel := strings.TrimSpace(model)
 	cleanModel = strings.TrimPrefix(cleanModel, "antigravity/")
-	cleanModel = strings.TrimPrefix(cleanModel, "agy/")
+	cleanModel = strings.TrimPrefix(cleanModel, providerID+"/")
 
 	if cleanModel == "" || cleanModel == "default" {
 		return ""
@@ -720,7 +720,7 @@ func resolveNativeModelWithDiscovery(model string, cfg pluginConfig, discover bo
 	if native, ok := nativeByID[cleanModel]; ok && native != "" {
 		return native
 	}
-	if native, ok := nativeByID["agy/"+cleanModel]; ok && native != "" {
+	if native, ok := nativeByID[providerID+"/"+cleanModel]; ok && native != "" {
 		return native
 	}
 	return cleanModel
@@ -902,7 +902,7 @@ func stripEffortSuffix(model string) string {
 func supportsEffort(model string) bool {
 	lower := strings.ToLower(strings.TrimSpace(model))
 	lower = strings.TrimPrefix(lower, "antigravity/")
-	lower = strings.TrimPrefix(lower, "agy/")
+	lower = strings.TrimPrefix(lower, providerID+"/")
 	if lower == "" || lower == "default" {
 		return true
 	}
@@ -919,7 +919,7 @@ func supportsEffort(model string) bool {
 func defaultEffortForModel(model string) string {
 	lower := strings.ToLower(strings.TrimSpace(model))
 	lower = strings.TrimPrefix(lower, "antigravity/")
-	lower = strings.TrimPrefix(lower, "agy/")
+	lower = strings.TrimPrefix(lower, providerID+"/")
 	if strings.HasPrefix(lower, "gpt-oss-") {
 		return "medium"
 	}

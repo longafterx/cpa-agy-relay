@@ -129,8 +129,10 @@ type acpClient struct {
 	mu       sync.Mutex
 	pending  map[int64]chan acpReply
 	sessions map[string]*acpSink
+	seeding  map[string]bool
 	models   acpModelSet
 
+	agentVersion    string
 	skipPermissions bool
 	dead            chan struct{}
 	deadOnce        sync.Once
@@ -423,6 +425,7 @@ func startACP(cfg pluginConfig, key string, temporary bool) (*acpClient, error) 
 		writeCh:         make(chan acpWriteReq, 16),
 		pending:         map[int64]chan acpReply{},
 		sessions:        map[string]*acpSink{},
+		seeding:         map[string]bool{},
 		skipPermissions: cfg.DangerouslySkipPermissions,
 		dead:            make(chan struct{}),
 		stderr:          stderr,
@@ -443,7 +446,7 @@ func startACP(cfg pluginConfig, key string, temporary bool) (*acpClient, error) 
 
 	ctx, cancel := context.WithTimeout(context.Background(), acpInitTimeout)
 	defer cancel()
-	_, err = c.call(ctx, "initialize", map[string]any{
+	hello, err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": map[string]any{},
 		"clientInfo":         map[string]any{"name": pluginID, "version": pluginVersion},
@@ -452,6 +455,12 @@ func startACP(cfg pluginConfig, key string, temporary bool) (*acpClient, error) 
 		untrackTempACP(c)
 		c.shutdown(err)
 		return nil, c.wrapErr(err)
+	}
+	var handshake struct {
+		AgentInfo struct{ Version string } `json:"agentInfo"`
+	}
+	if json.Unmarshal(hello, &handshake) == nil {
+		c.agentVersion = handshake.AgentInfo.Version
 	}
 	_ = temporary
 	return c, nil
@@ -587,13 +596,12 @@ func (c *acpClient) dispatch(msg acpMessage) {
 	}
 }
 
-// answerAgentRequest refuses every agent->client request: built-in tool permissions are denied
-// (so agy cannot touch the CLIProxyAPI host) and fs/terminal methods are not offered.
+// Ignore permission requests from incomplete prompts even when opt-in approvals are enabled.
 func (c *acpClient) answerAgentRequest(msg acpMessage) {
 	if msg.Method == "session/request_permission" {
 		outcome := map[string]any{"outcome": acpPermissionCancel}
 		if c.skipPermissions {
-			if id := firstAllowOption(msg.Params); id != "" {
+			if id := c.allowOption(msg.Params); id != "" {
 				outcome = map[string]any{"outcome": "selected", "optionId": id}
 			}
 		}
@@ -603,14 +611,21 @@ func (c *acpClient) answerAgentRequest(msg acpMessage) {
 	_ = c.writeWithTimeout(context.Background(), map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32601, "message": "not supported by cliproxy-antigravity"}}, acpCancelGrace)
 }
 
-func firstAllowOption(params json.RawMessage) string {
+func (c *acpClient) allowOption(params json.RawMessage) string {
 	var p struct {
-		Options []struct {
+		SessionID string `json:"sessionId"`
+		Options   []struct {
 			OptionID string `json:"optionId"`
 			Kind     string `json:"kind"`
 		} `json:"options"`
 	}
 	if json.Unmarshal(params, &p) != nil {
+		return ""
+	}
+	c.mu.Lock()
+	seeding := c.seeding[p.SessionID]
+	c.mu.Unlock()
+	if seeding {
 		return ""
 	}
 	for _, o := range p.Options {
@@ -680,17 +695,8 @@ func (c *acpClient) notify(method string, params any) {
 }
 
 func (c *acpClient) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	id := c.next.Add(1)
-	ch := make(chan acpReply, 1)
-	c.mu.Lock()
-	if !c.alive() {
-		c.mu.Unlock()
-		return nil, c.deadErr
-	}
-	c.pending[id] = ch
-	c.mu.Unlock()
-	if err := c.writeWithTimeout(ctx, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}, acpWriteTimeout); err != nil {
-		c.forget(id)
+	id, ch, err := c.beginCall(ctx, method, params)
+	if err != nil {
 		return nil, err
 	}
 	select {
@@ -700,6 +706,25 @@ func (c *acpClient) call(ctx context.Context, method string, params any) (json.R
 		c.forget(id)
 		return nil, ctx.Err()
 	}
+}
+
+// beginCall writes the complete JSON-RPC frame before returning its reply channel.
+// The caller must forget id if it stops waiting before a reply arrives.
+func (c *acpClient) beginCall(ctx context.Context, method string, params any) (int64, <-chan acpReply, error) {
+	id := c.next.Add(1)
+	ch := make(chan acpReply, 1)
+	c.mu.Lock()
+	if !c.alive() {
+		c.mu.Unlock()
+		return 0, nil, c.deadErr
+	}
+	c.pending[id] = ch
+	c.mu.Unlock()
+	if err := c.writeWithTimeout(ctx, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}, acpWriteTimeout); err != nil {
+		c.forget(id)
+		return 0, nil, err
+	}
+	return id, ch, nil
 }
 
 func (c *acpClient) forget(id int64) {
@@ -989,10 +1014,15 @@ func runACPOnce(ctx context.Context, cfg pluginConfig, opts agyOptions, blocks [
 		}
 	}
 
-	sink := c.register(sessionID)
 	if onPromptStart != nil {
 		onPromptStart()
 	}
+	blocks, err := prepareACPText(ctx, c, sessionID, blocks, cfg)
+	if err != nil {
+		c.closeSession(sessionID)
+		return agyResult{}, nil, c.wrapErr(err), !c.alive()
+	}
+	sink := c.register(sessionID)
 	result, err, retryable := runACPTurn(ctx, c, sessionID, sink, blocks, onDelta)
 	if err != nil {
 		c.closeSession(sessionID)

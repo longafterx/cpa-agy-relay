@@ -370,7 +370,7 @@ func discoverModelsACP(cfg pluginConfig) ([]modelInfo, map[string]string, error)
 	mapping := map[string]string{}
 	seen := map[string]bool{}
 	add := func(o acpModelOption, description string) {
-		id := "agy/" + o.ID
+		id := providerID + "/" + o.ID
 		if seen[id] {
 			return
 		}

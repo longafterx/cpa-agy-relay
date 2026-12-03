@@ -10,13 +10,16 @@ import (
 )
 
 const (
-	pluginID      = "cliproxy-antigravity"
-	providerID    = "agy"
 	schemaVersion = 6
 )
 
-// pluginVersion can be overridden with -X main.pluginVersion at build time.
-var pluginVersion = "0.7.1"
+// Test builds can select an independent plugin ID, provider prefix and display name with -ldflags -X.
+var (
+	pluginVersion     = "0.7.1"
+	pluginID          = "cliproxy-antigravity"
+	providerID        = "agy"
+	pluginDisplayName = "CLIProxy Antigravity"
+)
 
 const (
 	methodPluginRegister        = "plugin.register"
@@ -552,7 +555,7 @@ func pluginRegistration() registration {
 	return registration{
 		SchemaVersion: schemaVersion,
 		Metadata: metadata{
-			Name:             "CLIProxy Antigravity",
+			Name:             pluginDisplayName,
 			Version:          pluginVersion,
 			Author:           "adeebahmad01 and contributors",
 			GitHubRepository: "https://github.com/adeebahmad01/cliproxy-antigravity",
@@ -567,7 +570,7 @@ func pluginRegistration() registration {
 				{Name: "limits_refresh_interval", Type: "string", Default: defaults.LimitsRefreshInterval, Description: "How long cached usage limits stay fresh, as a duration (default: 1m, minimum 10s)."},
 				{Name: "enforce_limits", Type: "boolean", Default: defaults.EnforceLimits, Description: "Reject requests with HTTP 429 when the quota group of the model is exhausted, without launching agy (default: false)."},
 				{Name: "max_prompt_bytes", Type: "integer", Default: defaults.MaxPromptBytes, Description: "Apply max_prompt_action to requests larger than this many bytes, instead of letting agy truncate the prompt tail (default: 150000; 0 disables)."},
-				{Name: "max_prompt_action", Type: "enum", Default: defaults.MaxPromptAction, EnumValues: []string{promptActionStage, promptActionError}, Description: "Action when a built prompt exceeds max_prompt_bytes: stage (default, write to a private temp file that agy reads in full in mode: print) or error (reject with HTTP 413 request_scoped so the client can compact). Ignored when max_prompt_bytes is 0."},
+				{Name: "max_prompt_action", Type: "enum", Default: defaults.MaxPromptAction, EnumValues: []string{promptActionStage, promptActionError}, Description: "Action when a built prompt exceeds max_prompt_bytes: stage (default, use a private file in print mode) or error (HTTP 413). With a nonzero limit, ACP divides accepted text over 112 KiB into prompts in the same session on agy 1.5.17+. A zero limit disables both behaviors."},
 				{Name: "stream_keepalive_interval", Type: "string", Default: defaults.StreamKeepaliveInterval, Description: "Emit no-op streaming keepalive deltas at this interval (default: 15s, minimum 15s, 0s disables) after agy initializes a turn, keeping proxies from dropping silent staged turns."},
 				{Name: "mode", Type: "enum", Default: defaults.Mode, EnumValues: []string{modePrint, modeACP}, Description: "Execution mode: print (default, runs agy -p per request) or acp (keeps a resident agy acp server per account home with session reuse; conversation_id requests stay on print)."},
 				{Name: "conv_debug_file", Type: "string", Default: defaults.ConvDebugFile, Description: "Optional JSONL log path for ACP session reuse lookup/store troubleshooting (contains message excerpts)."},
