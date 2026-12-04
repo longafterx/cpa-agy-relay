@@ -1,5 +1,7 @@
 # AgyRelay
 
+English · [简体中文](README.zh-CN.md)
+
 AgyRelay connects CLIProxyAPI (CPA) to Google Antigravity through the official `agy` executable. CPA registers the plugin as **`cpa-agy-relay`** and publishes models under **`agy-relay/`**, for example `agy-relay/gemini-4-neon`. The models available to each account come from its own CLI session.
 
 The default transport is ACP. The plugin reuses an `agy acp` process for ordinary requests and sends long prompts in parts within the same session. Client tools travel in the prompt by default. Set `acp_tool_transport: mcp` to expose them to agy as native tools and route results back from the client. Explicit `conversation_id` requests use print mode.
