@@ -1,7 +1,7 @@
 BINARY := cliproxy-antigravity
 VERSION ?= 0.7.1
 DIST ?= dist
-SEED_LDFLAGS = -s -w -X main.pluginID=cliproxy-antigravity-seed -X main.providerID=agy-seed -X main.pluginDisplayName=CLIProxy-Antigravity-Seed -X main.defaultMode=acp -X main.pluginVersion=$(VERSION)-seed.3
+SEED_LDFLAGS = -s -w -X main.pluginID=cliproxy-antigravity-seed -X main.providerID=agy-seed -X main.pluginDisplayName=CLIProxy-Antigravity-Seed -X main.defaultMode=acp -X main.pluginVersion=$(VERSION)-seed.4
 UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
 
@@ -35,10 +35,10 @@ ifeq ($(GOARCH),)
   endif
 endif
 
-.PHONY: fmt test test-seed build build-seed smoke clean package
+.PHONY: seed-relay fmt test test-seed build build-seed smoke clean package
 
 fmt:
-	gofmt -w *.go scripts/*.go
+	gofmt -w *.go scripts/*.go cmd/seed-mcp-relay/*.go
 
 test:
 	CGO_ENABLED=1 go test -v ./...
@@ -46,11 +46,15 @@ test:
 build:
 	CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-X main.pluginVersion=$(VERSION)" -o $(BINARY).$(EXT) .
 
-test-seed:
-	go test -race -ldflags="$(SEED_LDFLAGS)" -run '^(TestSeedBuildRegistration|TestAgyLoginFlow)$$' .
+test-seed: seed-relay
+	go test -tags seed_mcp_embed -race -ldflags="$(SEED_LDFLAGS)" -run '^(TestSeedBuildRegistration|TestAgyLoginFlow|TestMCP.*)$$' .
 
-build-seed:
-	CGO_ENABLED=1 go build -trimpath -buildmode=c-shared \
+seed-relay:
+	mkdir -p bin
+	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath -ldflags="-s -w" -o bin/seed-mcp-relay ./cmd/seed-mcp-relay
+
+build-seed: seed-relay
+	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -tags seed_mcp_embed -trimpath -buildmode=c-shared \
 		-ldflags="$(SEED_LDFLAGS)" \
 		-o cliproxy-antigravity-seed.$(EXT) .
 
@@ -64,4 +68,4 @@ package:
 	go run scripts/package-release.go -library $(DIST)/$(BINARY).$(EXT) -archive $(DIST)/$(BINARY)_$(VERSION)_$(GOOS)_$(GOARCH).zip -checksum $(DIST)/$(BINARY)_$(VERSION)_$(GOOS)_$(GOARCH).zip.sha256
 
 clean:
-	rm -rf $(BINARY).so $(BINARY).dylib $(BINARY).dll $(BINARY).h cliproxy-antigravity-seed.$(EXT) cliproxy-antigravity-seed.h $(DIST)
+	rm -rf $(BINARY).so $(BINARY).dylib $(BINARY).dll $(BINARY).h cliproxy-antigravity-seed.$(EXT) cliproxy-antigravity-seed.h bin/seed-mcp-relay $(DIST)

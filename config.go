@@ -31,6 +31,7 @@ type pluginConfig struct {
 	MaxPromptAction         string
 	StreamKeepaliveInterval string
 	Mode                    string
+	ACPToolTransport        string
 	ConvDebugFile           string
 	// AccountHome is the HOME given to agy for the account selected by CLIProxyAPI.
 	// It comes from the "home" field of the agy auth file, never from the plugin YAML.
@@ -50,6 +51,7 @@ func defaultConfig() pluginConfig {
 		MaxPromptAction:         promptActionStage,
 		StreamKeepaliveInterval: defaultStreamKeepalive,
 		Mode:                    defaultMode,
+		ACPToolTransport:        "prompt",
 	}
 }
 
@@ -65,7 +67,7 @@ const (
 
 // acpSettingsChanged reports a change that running resident agy processes cannot pick up.
 func acpSettingsChanged(a, b pluginConfig) bool {
-	return a.Mode != b.Mode || a.BinaryPath != b.BinaryPath || a.Workdir != b.Workdir ||
+	return a.ACPToolTransport != b.ACPToolTransport || a.Mode != b.Mode || a.BinaryPath != b.BinaryPath || a.Workdir != b.Workdir ||
 		a.Sandbox != b.Sandbox || a.DangerouslySkipPermissions != b.DangerouslySkipPermissions
 }
 
@@ -421,6 +423,13 @@ func parsePluginConfig(raw []byte) (pluginConfig, error) {
 				return pluginConfig{}, fmt.Errorf("line %d: mode must be acp or print", lineNo+1)
 			}
 			cfg.Mode = mode
+		case "acp_tool_transport":
+			if providerID == "agy-seed" {
+				if value != "prompt" && value != "mcp" {
+					return pluginConfig{}, fmt.Errorf("line %d: acp_tool_transport must be prompt or mcp", lineNo+1)
+				}
+				cfg.ACPToolTransport = value
+			}
 		case "conv_debug_file":
 			cfg.ConvDebugFile = expandHome(value)
 		case "accounts_dir":

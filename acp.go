@@ -133,6 +133,7 @@ type acpClient struct {
 	models   acpModelSet
 
 	agentVersion    string
+	mcp             *mcpBridge
 	skipPermissions bool
 	dead            chan struct{}
 	deadOnce        sync.Once
@@ -302,6 +303,7 @@ func acquireACP(cfg pluginConfig) (*acpClient, error) {
 
 // retireACPExcept closes the residents of homes outside keep once their turns finish.
 func retireACPExcept(keep map[string]bool) {
+	cancelMCPTurns(keep)
 	var retired []*acpClient
 	acpPool.Lock()
 	for key, pending := range acpPool.starting {
@@ -343,6 +345,7 @@ func livePooledACP(cfg pluginConfig) *acpClient {
 // detachACPGeneration increments the pool generation and returns residents from the
 // previous generation so config reloads never kill residents created for the new config.
 func detachACPGeneration() []*acpClient {
+	cancelMCPTurns(nil)
 	acpPool.Lock()
 	acpPool.generation++
 	clients := acpPool.clients
@@ -368,6 +371,7 @@ func closeAllACP() {
 }
 
 func retireAllACP() {
+	cancelMCPTurns(nil)
 	acpQuiesceState.Lock()
 	acpQuiesceState.draining = true
 	acpQuiesceState.Unlock()
@@ -391,6 +395,10 @@ func retireAllACP() {
 }
 
 func startACP(cfg pluginConfig, key string, temporary bool) (*acpClient, error) {
+	return startACPWithBridge(cfg, key, nil)
+}
+
+func startACPWithBridge(cfg pluginConfig, key string, bridge *mcpBridge) (*acpClient, error) {
 	if err := validateBinaryPath(cfg.BinaryPath); err != nil {
 		return nil, pError("invalid_binary", err.Error(), http.StatusBadRequest)
 	}
@@ -400,6 +408,9 @@ func startACP(cfg pluginConfig, key string, temporary bool) (*acpClient, error) 
 		cmd.Dir = cfg.Workdir
 	}
 	applyAccountEnv(cmd, cfg)
+	if bridge != nil {
+		bridge.configure(cmd)
+	}
 	configureSysProcAttr(cmd)
 	// The resident process outlives any request context; Cancel is only valid with CommandContext,
 	// and shutdown kills the process group itself.
@@ -418,6 +429,7 @@ func startACP(cfg pluginConfig, key string, temporary bool) (*acpClient, error) 
 		return nil, classifyAgyError(err, stderr.String())
 	}
 	c := &acpClient{
+		mcp:             bridge,
 		key:             key,
 		home:            cfg.AccountHome,
 		cmd:             cmd,
@@ -462,7 +474,6 @@ func startACP(cfg pluginConfig, key string, temporary bool) (*acpClient, error) 
 	if json.Unmarshal(hello, &handshake) == nil {
 		c.agentVersion = handshake.AgentInfo.Version
 	}
-	_ = temporary
 	return c, nil
 }
 
@@ -600,7 +611,7 @@ func (c *acpClient) dispatch(msg acpMessage) {
 func (c *acpClient) answerAgentRequest(msg acpMessage) {
 	if msg.Method == "session/request_permission" {
 		outcome := map[string]any{"outcome": acpPermissionCancel}
-		if c.skipPermissions {
+		if (c.mcp == nil && c.skipPermissions) || (c.mcp != nil && c.mcp.permits(msg.Params)) {
 			if id := c.allowOption(msg.Params); id != "" {
 				outcome = map[string]any{"outcome": "selected", "optionId": id}
 			}
@@ -629,7 +640,7 @@ func (c *acpClient) allowOption(params json.RawMessage) string {
 		return ""
 	}
 	for _, o := range p.Options {
-		if strings.HasPrefix(o.Kind, "allow") {
+		if o.Kind == "allow_once" || (c.mcp == nil && strings.HasPrefix(o.Kind, "allow")) {
 			return o.OptionID
 		}
 	}
@@ -1002,15 +1013,9 @@ func runACPOnce(ctx context.Context, cfg pluginConfig, opts agyOptions, blocks [
 			return agyResult{}, nil, c.wrapErr(err), !c.alive()
 		}
 		sessionID = info.SessionID
-		if model := acpModelChoice(opts, info.modelSet()); model != "" {
-			if _, err := c.call(ctx, "session/set_model", map[string]any{"sessionId": sessionID, "modelId": model}); err != nil {
-				c.closeSession(sessionID)
-				var rpcErr *acpRPCError
-				if errors.As(err, &rpcErr) && isACPModelRejection(rpcErr) {
-					return agyResult{}, nil, pError(errorCodeModelNotFound, "Antigravity model not available: "+model+" ("+rpcErr.Message+")", http.StatusNotFound), false
-				}
-				return agyResult{}, nil, c.wrapErr(err), !c.alive()
-			}
+		if err := setACPModel(ctx, c, info, opts); err != nil {
+			c.closeSession(sessionID)
+			return agyResult{}, nil, err, !c.alive()
 		}
 	}
 
@@ -1030,6 +1035,22 @@ func runACPOnce(ctx context.Context, cfg pluginConfig, opts agyOptions, blocks [
 	}
 	c.unregister(sessionID)
 	return result, &acpConv{client: c, sessionID: sessionID}, nil, false
+}
+
+func setACPModel(ctx context.Context, c *acpClient, info acpSessionInfo, opts agyOptions) error {
+	model := acpModelChoice(opts, info.modelSet())
+	if model == "" {
+		return nil
+	}
+	_, err := c.call(ctx, "session/set_model", map[string]any{"sessionId": info.SessionID, "modelId": model})
+	if err == nil {
+		return nil
+	}
+	var rpcErr *acpRPCError
+	if errors.As(err, &rpcErr) && isACPModelRejection(rpcErr) {
+		return pError(errorCodeModelNotFound, "Antigravity model not available: "+model+" ("+rpcErr.Message+")", http.StatusNotFound)
+	}
+	return c.wrapErr(err)
 }
 
 // runACPTurn sends one prompt on an open session and streams its reply through onDelta.

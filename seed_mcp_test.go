@@ -1,0 +1,292 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMCPCatalogFitsWithoutChangingArguments(t *testing.T) {
+	var specs []json.RawMessage
+	for i := 0; i < 135; i++ {
+		f := map[string]any{"name": fmt.Sprintf("lookup_%d", i), "description": strings.Repeat("工具文字", 150),
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{"description": map[string]any{"type": "string", "enum": []string{"preserve this"}}}, "required": []string{"description"}}}
+		raw, _ := json.Marshal(map[string]any{"type": "function", "function": f})
+		specs = append(specs, raw)
+	}
+	c, err := makeMCPCatalog(specs)
+	if err != nil || len(c.tools) != len(specs) || !c.fits() {
+		t.Fatalf("catalog size %d: %v", len(c.tools), err)
+	}
+	for _, tool := range c.tools {
+		b, _ := json.Marshal(tool)
+		if !tool.Meta["antigravity/alwaysLoad"] || !strings.Contains(string(b), `"enum":["preserve this"]`) {
+			t.Fatalf("lost schema: %s", b)
+		}
+	}
+}
+
+func TestMCPPermissions(t *testing.T) {
+	b := &mcpBridge{catalog: mcpCatalog{names: map[string]string{"lookup": "lookup"}}}
+	for _, test := range []struct {
+		title        string
+		active, want bool
+	}{
+		{"mcp(ide-tools/lookup)", true, true}, {"mcp_ide-tools_lookup", true, true}, {"mcp(ide-tools/lookup)", false, false},
+		{"run_command", true, false}, {"run_command mcp(ide-tools/lookup)", true, false}, {"mcp(ide-tools/other)", true, false},
+	} {
+		b.active.Store(test.active)
+		raw, _ := json.Marshal(map[string]any{"toolCall": map[string]string{"title": test.title}})
+		if got := b.permits(raw); got != test.want {
+			t.Errorf("title %q, active=%v: %v", test.title, test.active, got)
+		}
+	}
+}
+
+// Run by TestMain as an agy child. It opens the actual embedded nc relay, then
+// blocks its original ACP prompt on two native tool calls, just like agy.
+func fakeMCPAgent() error {
+	decoder := json.NewDecoder(os.Stdin)
+	encoder := json.NewEncoder(os.Stdout)
+	relay := exec.Command("nc", "127.0.0.1", "1")
+	in, err := relay.StdinPipe()
+	if err != nil {
+		return err
+	}
+	out, err := relay.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err = relay.Start(); err != nil {
+		return err
+	}
+	defer func() { in.Close(); relay.Wait() }()
+	send := json.NewEncoder(in)
+	receive := json.NewDecoder(out)
+	rpc := func(id int, method string, params any) (acpMessage, error) {
+		var reply acpMessage
+		if err := send.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+			return reply, err
+		}
+		err := receive.Decode(&reply)
+		return reply, err
+	}
+	for {
+		var req acpMessage
+		if err := decoder.Decode(&req); err != nil {
+			return err
+		}
+		var result any = struct{}{}
+		switch req.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"version": "1.5.20"}}
+		case "session/new":
+			if _, err := rpc(1, "initialize", map[string]string{"protocolVersion": "2025-11-25"}); err != nil {
+				return err
+			}
+			list, err := rpc(2, "tools/list", struct{}{})
+			if err != nil || !strings.Contains(string(list.Result), "private_schema_marker") {
+				return fmt.Errorf("MCP catalog %s: %v", list.Result, err)
+			}
+			result = map[string]any{"sessionId": "fake-native"}
+		case "session/prompt":
+			if strings.Contains(string(req.Params), "private_schema_marker") || strings.Contains(string(req.Params), "CLIENT-SIDE TOOL CALLING") {
+				return fmt.Errorf("schema leaked into session/prompt")
+			}
+			for i := 0; i < 2; i++ {
+				reply, err := rpc(i+3, "tools/call", map[string]any{"name": "lookup", "arguments": map[string]int{"step": i}})
+				if err != nil || reply.Error != nil {
+					return fmt.Errorf("tool reply: %v, %v", err, reply.Error)
+				}
+				if i == 1 {
+					var data struct{ Content []struct{ Text string } }
+					if json.Unmarshal(reply.Result, &data) != nil || len(data.Content) != 1 {
+						return fmt.Errorf("invalid MCP result")
+					}
+					update := map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": data.Content[0].Text}}
+					_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": "fake-native", "update": update}})
+				}
+			}
+			result = map[string]string{"stopReason": "end_turn"}
+		}
+		if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result}); err != nil {
+			return err
+		}
+	}
+}
+
+func TestMCPNativeRoundTrip(t *testing.T) {
+	if len(seedRelay) == 0 {
+		t.Skip("make test-seed embeds the target platform relay")
+	}
+	t.Setenv("CPA_TEST_MCP_AGENT", "1")
+	cfg := defaultConfig()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "agy"
+	if runtime.GOOS == "windows" {
+		name = "agy.exe"
+	}
+	cfg.BinaryPath = filepath.Join(t.TempDir(), name)
+	if err := os.Link(self, cfg.BinaryPath); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ACPToolTransport = "mcp"
+	cfg.PrintTimeout = "12s"
+	opts := agyOptions{HasTools: true}
+	req := rpcExecutorRequest{AuthID: "account", Headers: http.Header{}}
+	chat := chatCompletionRequest{Messages: []chatMessage{{Role: "user", Content: json.RawMessage(`"lookup"`)}}, Tools: []json.RawMessage{json.RawMessage(`{"type":"function","function":{"name":"lookup","description":"private_schema_marker","parameters":{"type":"object"}}}`)}}
+	do := func() (agyResult, error) {
+		t.Helper()
+		req.Payload, _ = json.Marshal(chat)
+		return executeNonStreamACP(req, cfg, opts)
+	}
+	first, err := do()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cancelMCPTurns(nil) })
+	result := first
+	for step := 0; step < 2; step++ {
+		if len(result.nativeCalls) != 1 || result.nativeCalls[0].Function.Name != "lookup" {
+			t.Fatalf("missing native call: %+v", result)
+		}
+		raw, _ := makeChatCompletion("test", []string{"lookup"}, result)
+		if !strings.Contains(string(raw), result.nativeCalls[0].ID) {
+			t.Fatalf("call ID changed in output: %s", raw)
+		}
+		calls, _ := json.Marshal(result.nativeCalls)
+		id := result.nativeCalls[0].ID
+		chat.Messages = append(chat.Messages, chatMessage{Role: "assistant", ToolCalls: calls}, chatMessage{Role: "tool", ToolCallID: id, Content: json.RawMessage(`"client-result"`)})
+		if step == 0 {
+			body, _ := json.Marshal(map[string]any{"input": []any{map[string]string{"type": "function_call_output", "call_id": id, "output": "ok"}}})
+			routing := schedulerRequest{Provider: providerID, Candidates: []schedulerCandidate{{ID: "wrong", Provider: providerID}, {ID: "account", Provider: providerID}}}
+			routing.Options.Headers = conversationRoutingHeaders(body)
+			if providerID == "agy-seed" {
+				pick, e := pickConversationAccount(routing)
+				if e != nil || pick.AuthID != "account" {
+					t.Fatalf("MCP affinity: %+v, %v", pick, e)
+				}
+			}
+			req.AuthID = "wrong"
+			if _, err := do(); mcpErrorStatus(err) != 409 {
+				t.Fatalf("misrouted result: %v", err)
+			}
+			req.AuthID = "account"
+		}
+		result, err = do()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := do(); mcpErrorStatus(err) != 409 {
+			t.Fatalf("accepted duplicate: %v", err)
+		}
+	}
+	if !result.nativeMCP || result.Response != "client-result" {
+		t.Fatalf("final response %+v", result)
+	}
+	// Text resembling the legacy contract remains plain text in MCP mode.
+	raw, err := makeChatCompletion("test", []string{"lookup"}, agyResult{nativeMCP: true, Response: "```tool_calls\n[{\"name\":\"lookup\"}]\n```"})
+	if err != nil || !strings.Contains(string(raw), `"finish_reason":"stop"`) {
+		t.Fatalf("legacy parser invoked: %s", raw)
+	}
+}
+
+func mcpErrorStatus(err error) int {
+	if err == nil {
+		return 0
+	}
+	return asPluginError(err).HTTPStatus
+}
+
+func TestMCPClientIsolationAndCancellation(t *testing.T) {
+	if len(seedRelay) == 0 {
+		t.Skip("make test-seed embeds the relay")
+	}
+	t.Setenv("CPA_TEST_MCP_AGENT", "1")
+	cfg := defaultConfig()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "agy"
+	if runtime.GOOS == "windows" {
+		name = "agy.exe"
+	}
+	cfg.BinaryPath = filepath.Join(t.TempDir(), name)
+	if err := os.Link(self, cfg.BinaryPath); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ACPToolTransport = "mcp"
+	opts := agyOptions{HasTools: true}
+	req := rpcExecutorRequest{AuthID: "account", Payload: []byte(`{"messages":[{"role":"user","content":"lookup"}],"tools":[{"type":"function","function":{"name":"lookup","description":"private_schema_marker"}}]}`)}
+	first := req
+	first.Headers = http.Header{"Authorization": {"Bearer test-client-one"}}
+	second := req
+	second.Headers = http.Header{"Authorization": {"Bearer test-client-two"}}
+	t.Cleanup(func() { cancelMCPTurns(nil) })
+	r1, err := executeNonStreamACP(first, cfg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := executeNonStreamACP(second, cfg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id1, id2 := r1.nativeCalls[0].ID, r2.nativeCalls[0].ID
+	if id1 == id2 {
+		t.Fatal("independent calls share an ID")
+	}
+	scope1, scope2 := mcpScope(first, cfg, opts), mcpScope(second, cfg, opts)
+	if _, err := takeMCPWaiter(id1, scope2); mcpErrorStatus(err) != 409 {
+		t.Fatalf("cross-client resume: %v", err)
+	}
+	w1, err := takeMCPWaiter(id1, scope1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := takeMCPWaiter(id2, scope2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w1.turn.bridge.listener.Addr().String() == w2.turn.bridge.listener.Addr().String() {
+		t.Fatal("catalogs share a listener")
+	}
+	w1.turn.cancel()
+	w2.turn.cancel()
+	for _, w := range []*mcpWaiter{w1, w2} {
+		select {
+		case <-w.turn.done:
+		case <-time.After(7 * time.Second):
+			t.Fatal("cancelled MCP process remained live")
+		}
+	}
+}
+
+func TestMCPToolChoice(t *testing.T) {
+	tool := json.RawMessage(`{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}`)
+	tests := []struct {
+		choice         any
+		size           int
+		required, fail bool
+	}{
+		{"none", 0, false, false}, {"required", 1, true, false}, {"auto", 1, false, false},
+		{map[string]any{"type": "function", "function": map[string]any{"name": "f"}}, 1, true, false},
+		{map[string]any{"type": "function", "function": map[string]any{"name": "unknown"}}, 0, false, true},
+	}
+	for _, tc := range tests {
+		c, required, err := requestedMCPCatalog(chatCompletionRequest{Tools: []json.RawMessage{tool}, ToolChoice: tc.choice})
+		if (err != nil) != tc.fail || len(c.tools) != tc.size || required != tc.required {
+			t.Errorf("%v => %d, %v, %v", tc.choice, len(c.tools), required, err)
+		}
+	}
+}

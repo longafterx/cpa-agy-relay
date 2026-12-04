@@ -29,6 +29,7 @@ type chatCompletionRequest struct {
 	} `json:"stream_options"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	conversationFields
+	nativeTools   bool
 	ReplaySummary string `json:"agy_replay_summary,omitempty"`
 }
 
@@ -134,7 +135,9 @@ func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir s
 	if convID == "" {
 		b.WriteString("You are answering a request forwarded through an OpenAI-compatible chat-completions bridge to the official Antigravity CLI.\n")
 		b.WriteString("Follow the system and developer instructions in the conversation below, then answer the latest user request. Return only the assistant response.\n")
-		if staged {
+		if req.nativeTools {
+			b.WriteString(mcpInstructions)
+		} else if staged {
 			b.WriteString(bridgeReadPolicyStaged)
 		} else {
 			b.WriteString(bridgeReadPolicy)
@@ -143,7 +146,7 @@ func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir s
 
 	// The client-tools contract goes first: agy caps the inline prompt and truncates
 	// from the tail, so a trailing instruction block is the first thing to be lost.
-	if len(req.Tools) > 0 {
+	if len(req.Tools) > 0 && !req.nativeTools {
 		writeToolInstruction(&b, req.Tools)
 	}
 
@@ -855,8 +858,12 @@ func estimateTokens(text string) int {
 
 func makeChatCompletion(requestedModel string, declared []string, result agyResult) ([]byte, error) {
 	model := displayModel(requestedModel)
-	toolCalls, isToolCall := extractToolCalls(result.Response, len(declared) > 0)
-	toolCalls = normalizeToolCalls(toolCalls, declared)
+	toolCalls := result.nativeCalls
+	isToolCall := len(toolCalls) > 0
+	if !result.nativeMCP {
+		toolCalls, isToolCall = extractToolCalls(result.Response, len(declared) > 0)
+		toolCalls = normalizeToolCalls(toolCalls, declared)
+	}
 	if !isToolCall && strings.TrimSpace(result.Response) == "" {
 		return nil, emptyResponseError()
 	}
@@ -869,6 +876,9 @@ func makeChatCompletion(requestedModel string, declared []string, result agyResu
 			"role":       "assistant",
 			"content":    nil,
 			"tool_calls": toolCalls,
+		}
+		if result.nativeMCP && result.Response != "" {
+			message["content"] = result.Response
 		}
 	} else {
 		finishReason = "stop"

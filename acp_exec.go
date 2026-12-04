@@ -201,6 +201,9 @@ func buildACPBlocks(chatReq chatCompletionRequest, opts agyOptions, cfg pluginCo
 }
 
 func executeNonStreamACP(req rpcExecutorRequest, cfg pluginConfig, opts agyOptions) (agyResult, error) {
+	if useNativeMCP(req, cfg, opts) {
+		return executeNativeMCP(context.Background(), req, cfg, opts, nil)
+	}
 	plan, err := planACP(req, opts, cfg)
 	if err != nil {
 		return agyResult{}, err
@@ -221,6 +224,34 @@ func executeNonStreamACP(req rpcExecutorRequest, cfg pluginConfig, opts agyOptio
 // executeStreamACP mirrors executeStream's SSE framing, fed by ACP agent_message_chunk updates.
 func executeStreamACP(req rpcExecutorRequest, cfg pluginConfig, opts agyOptions) {
 	streamID := req.StreamID
+	if useNativeMCP(req, cfg, opts) {
+		out := newChatStream(req, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		out.startKeepalive(streamKeepaliveInterval(cfg), func(error) { cancel() })
+		result, err := executeNativeMCP(ctx, req, cfg, opts, func(text string) error { return out.emit(map[string]any{"content": text}, nil, nil) })
+		out.stopKeepalive()
+		if err == nil {
+			err = out.keepaliveFailure()
+		}
+		if err != nil {
+			out.closeError(err)
+			return
+		}
+		if len(result.nativeCalls) == 0 && strings.TrimSpace(result.Response) == "" {
+			out.closeError(emptyResponseError())
+			return
+		}
+		if err := finishACPStream(out, result.nativeCalls, req, result.Usage); err != nil {
+			for _, call := range result.nativeCalls {
+				if w, e := takeMCPWaiter(call.ID, mcpScope(req, cfg, opts)); e == nil {
+					w.turn.cancel()
+				}
+			}
+			out.closeError(err)
+		}
+		return
+	}
 	plan, err := planACP(req, opts, cfg)
 	if err != nil {
 		closePluginStream(streamID, err)
@@ -291,44 +322,43 @@ func executeStreamACP(req rpcExecutorRequest, cfg pluginConfig, opts agyOptions)
 		out.closeError(emptyResponseError())
 		return
 	}
-	if isToolCall {
-		if err := out.emit(map[string]any{"tool_calls": toolCalls}, nil, nil); err != nil {
-			out.closeError(err)
-			return
-		}
-		finish := "tool_calls"
-		if err := out.emit(map[string]any{}, &finish, nil); err != nil {
-			out.closeError(err)
-			return
-		}
-		if streamWantsUsage(req) {
-			if err := out.emit(map[string]any{}, nil, openAIUsage(result.Usage)); err != nil {
-				out.closeError(err)
-				return
-			}
-		}
-		out.finish()
-		return
-	}
-
-	if streamed.Len() > emittedLen {
+	if !isToolCall && streamed.Len() > emittedLen {
 		if err := out.emit(map[string]any{"content": streamed.String()[emittedLen:]}, nil, nil); err != nil {
 			out.closeError(err)
 			return
 		}
 	}
-	finish := "stop"
-	if err := out.emit(map[string]any{}, &finish, nil); err != nil {
+	if !isToolCall {
+		toolCalls = nil
+	}
+	if err := finishACPStream(out, toolCalls, req, result.Usage); err != nil {
 		out.closeError(err)
-		return
+	}
+}
+
+func finishACPStream(out *chatStream, calls []openAIToolCall, req rpcExecutorRequest, usage agyUsage) error {
+	finish := "stop"
+	if len(calls) > 0 {
+		// The stream identifies the first call with index 0 as well.
+		deltas := make([]map[string]any, 0, len(calls))
+		for i, c := range calls {
+			deltas = append(deltas, map[string]any{"index": i, "id": c.ID, "type": c.Type, "function": c.Function})
+		}
+		if err := out.emit(map[string]any{"tool_calls": deltas}, nil, nil); err != nil {
+			return err
+		}
+		finish = "tool_calls"
+	}
+	if err := out.emit(map[string]any{}, &finish, nil); err != nil {
+		return err
 	}
 	if streamWantsUsage(req) {
-		if err := out.emit(map[string]any{}, nil, openAIUsage(result.Usage)); err != nil {
-			out.closeError(err)
-			return
+		if err := out.emit(map[string]any{}, nil, openAIUsage(usage)); err != nil {
+			return err
 		}
 	}
 	out.finish()
+	return nil
 }
 
 // discoverModelsACP lists the models of cfg's account from its resident agy.
@@ -341,7 +371,7 @@ func discoverModelsACP(cfg pluginConfig) ([]modelInfo, map[string]string, error)
 	c := livePooledACP(cfg)
 	switch {
 	case c != nil:
-	case cfg.AccountHome != "" || processHomeServesRequests():
+	case cfg.ACPToolTransport != "mcp" && (cfg.AccountHome != "" || processHomeServesRequests()):
 		var err error
 		if c, err = acquireACP(cfg); err != nil {
 			return nil, nil, err

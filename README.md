@@ -433,6 +433,25 @@ make smoke
 
 Run `make build-seed` to build the separately named test library. The seed build defaults to `acp` and accepts an explicit `mode: print` override. In an existing CPA instance, configure its own `accounts_dir` under `plugins.configs.cliproxy-antigravity-seed`. Use the management panel’s OAuth login for `agy-seed`, then select `agy-seed/gemini-4-neon`. The plugin creates `agy-seed-*.json` credentials after login and exposes its account list at `/v0/management/agy-seed/accounts`.
 
+
+### Native client tools in the seed build
+
+With agy 1.5.20, select `mcp` in the seed plugin's `acp_tool_transport` field, or set it in the existing CPA configuration:
+
+```yaml
+plugins:
+  configs:
+    cliproxy-antigravity-seed:
+      mode: acp
+      acp_tool_transport: mcp
+```
+
+The default is `prompt`. In MCP mode the seed library starts a private `agy acp --ide-mcp-port` process for a tool-enabled turn. The library includes the stdio relay used by agy. The MCP server lists the client's function schemas and trims long descriptions to fit agy's tool catalog. If the schema structure alone exceeds the budget, the request returns HTTP 413. Long conversation text still uses ACP segmentation.
+
+When agy calls a tool, CPA returns a client tool call with a unique ID. Send the result with that ID through the usual Responses or Chat Completions API. The client executes the tool under its own permissions. The server keeps the original agy prompt open for the result. A chain can call several tools in succession. Each result has a 150-second deadline and the entire chain uses `print_timeout`. Up to four chains can be live at once. Expired and already answered calls return HTTP 409. A changed tool catalog can be replayed from the supplied transcript. When the answer finishes, the dedicated process exits. A new tool-enabled user turn pays its startup cost again.
+
+Run `make test-seed` for the relay and two-request round-trip tests.
+
 No third-party Go dependencies are required for the plugin itself.
 
 ## Contributing

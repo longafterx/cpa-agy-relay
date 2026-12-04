@@ -8,6 +8,13 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("CPA_TEST_MCP_AGENT") == "1" {
+		if err := fakeMCPAgent(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	home, err := os.MkdirTemp("", "agy-test-home")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

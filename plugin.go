@@ -556,7 +556,7 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 
 func pluginRegistration() registration {
 	defaults := defaultConfig()
-	return registration{
+	r := registration{
 		SchemaVersion: schemaVersion,
 		Metadata: metadata{
 			Name:             pluginDisplayName,
@@ -597,6 +597,10 @@ func pluginRegistration() registration {
 			AuthProvider:              true,
 		},
 	}
+	if providerID == "agy-seed" {
+		r.Metadata.ConfigFields = append(r.Metadata.ConfigFields, configField{Name: "acp_tool_transport", Type: "enum", Default: "prompt", EnumValues: []string{"prompt", "mcp"}, Description: "ACP client tools: prompt embeds the tools in the prompt; mcp exposes native ide-tools to agy and resumes with client results."})
+	}
+	return r
 }
 
 func okEnvelope(v any) ([]byte, error) {
