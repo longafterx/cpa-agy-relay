@@ -1,6 +1,6 @@
 BINARY := cpa-agy-relay
 PLUGIN_DIR := cmd/$(BINARY)
-RELAY_BINARY := $(PLUGIN_DIR)/bin/mcp-relay
+RELAY_BINARY := internal/plugin/bin/mcp-relay
 VERSION ?= 0.1.0-dev
 DIST ?= dist
 GOOS ?= $(shell go env GOHOSTOS)
@@ -18,7 +18,7 @@ ARCHIVE := $(DIST)/$(BINARY)_$(VERSION)_$(GOOS)_$(GOARCH).zip
 
 build: mcp-relay
 	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -tags mcp_embed -trimpath -buildmode=c-shared \
-		-ldflags="-s -w -X main.pluginVersion=$(VERSION)" -o $(LIBRARY) ./$(PLUGIN_DIR)
+		-ldflags="-s -w -X github.com/longafterx/cpa-agy-relay/internal/plugin.pluginVersion=$(VERSION)" -o $(LIBRARY) ./$(PLUGIN_DIR)
 
 mcp-relay:
 	mkdir -p $(dir $(RELAY_BINARY))

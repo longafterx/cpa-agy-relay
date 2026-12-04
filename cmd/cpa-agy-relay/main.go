@@ -63,9 +63,10 @@ static void free_host_buffer(void* ptr, size_t len) {
 import "C"
 
 import (
-	"encoding/json"
 	"fmt"
 	"unsafe"
+
+	"github.com/longafterx/cpa-agy-relay/internal/plugin"
 )
 
 const abiVersion uint32 = 1
@@ -73,15 +74,15 @@ const abiVersion uint32 = 1
 func main() {}
 
 //export cliproxy_plugin_init
-func cliproxy_plugin_init(host *C.cliproxy_host_api, plugin *C.cliproxy_plugin_api) C.int {
-	if plugin == nil {
+func cliproxy_plugin_init(host *C.cliproxy_host_api, api *C.cliproxy_plugin_api) C.int {
+	if api == nil {
 		return 1
 	}
 	C.store_host_api(host)
-	plugin.abi_version = C.uint32_t(abiVersion)
-	plugin.call = C.cliproxy_plugin_call_fn(C.cliproxyPluginCall)
-	plugin.free_buffer = C.cliproxy_plugin_free_fn(C.cliproxyPluginFree)
-	plugin.shutdown = C.cliproxy_plugin_shutdown_fn(C.cliproxyPluginShutdown)
+	api.abi_version = C.uint32_t(abiVersion)
+	api.call = C.cliproxy_plugin_call_fn(C.cliproxyPluginCall)
+	api.free_buffer = C.cliproxy_plugin_free_fn(C.cliproxyPluginFree)
+	api.shutdown = C.cliproxy_plugin_shutdown_fn(C.cliproxyPluginShutdown)
 	return 0
 }
 
@@ -91,22 +92,22 @@ func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t,
 		response.ptr = nil
 		response.len = 0
 	}
-	if method == nil {
-		writeResponse(response, mustErrorEnvelope(&pluginError{Code: "invalid_method", Message: "method is required", HTTPStatus: 400}))
-		return 1
+	var name *string
+	if method != nil {
+		value := C.GoString(method)
+		name = &value
 	}
 
 	var requestBytes []byte
-	if request != nil && requestLen > 0 {
+	if method != nil && request != nil && requestLen > 0 {
 		requestBytes = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
 	}
 
-	raw, err := handleMethod(C.GoString(method), requestBytes)
-	if err != nil {
-		writeResponse(response, mustErrorEnvelope(asPluginError(err)))
+	raw, ok := plugin.Dispatch(name, requestBytes, callHost)
+	writeResponse(response, raw)
+	if !ok {
 		return 1
 	}
-	writeResponse(response, raw)
 	return 0
 }
 
@@ -120,8 +121,7 @@ func cliproxyPluginFree(ptr unsafe.Pointer, length C.size_t) {
 
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() {
-	activeProcesses.KillAll()
-	closeAllACP()
+	plugin.Shutdown()
 }
 
 func writeResponse(response *C.cliproxy_buffer, raw []byte) {
@@ -136,12 +136,7 @@ func writeResponse(response *C.cliproxy_buffer, raw []byte) {
 	response.len = C.size_t(len(raw))
 }
 
-func callHost(method string, payload any) (json.RawMessage, error) {
-	rawPayload, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("marshal host callback %s: %w", method, err)
-	}
-
+func callHost(method string, rawPayload []byte) ([]byte, int, error) {
 	cMethod := C.CString(method)
 	defer C.free(unsafe.Pointer(cMethod))
 
@@ -150,7 +145,7 @@ func callHost(method string, payload any) (json.RawMessage, error) {
 	if len(rawPayload) > 0 {
 		cPayload := C.CBytes(rawPayload)
 		if cPayload == nil {
-			return nil, fmt.Errorf("allocate host callback %s", method)
+			return nil, 1, fmt.Errorf("allocate host callback %s", method)
 		}
 		defer C.free(cPayload)
 		requestPtr = (*C.uint8_t)(cPayload)
@@ -164,22 +159,5 @@ func callHost(method string, payload any) (json.RawMessage, error) {
 	if response.ptr != nil {
 		C.free_host_buffer(response.ptr, response.len)
 	}
-	if len(rawResponse) == 0 {
-		return nil, fmt.Errorf("host callback %s returned no response, code=%d", method, int(callCode))
-	}
-
-	var env envelope
-	if err := json.Unmarshal(rawResponse, &env); err != nil {
-		return nil, fmt.Errorf("decode host callback %s: %w", method, err)
-	}
-	if !env.OK {
-		if env.Error != nil {
-			return nil, fmt.Errorf("%s: %s", env.Error.Code, env.Error.Message)
-		}
-		return nil, fmt.Errorf("host callback %s failed", method)
-	}
-	if callCode != 0 {
-		return nil, fmt.Errorf("host callback %s returned code=%d", method, int(callCode))
-	}
-	return append(json.RawMessage(nil), env.Result...), nil
+	return rawResponse, int(callCode), nil
 }
