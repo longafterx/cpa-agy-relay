@@ -8,7 +8,7 @@
 
 ## 1. 在 CPA 安装 AgyRelay
 
-**目前官方商店还没有收录 AgyRelay，项目也没有公开 Release。** 下图是在配置了 AgyRelay 测试源的 CPA 商店中实际安装时截取的。使用默认商店的用户请展开下面的手动安装步骤。已经能在「已安装」里看到 AgyRelay 的用户可直接跳到第 2 步。[官方插件目录](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/blob/main/registry.json) · [项目 Releases](https://github.com/longafterx/cpa-agy-relay/releases)
+**首次上架需要官方商店合并收录 PR。** 如果商店里搜不到 AgyRelay，可先在项目 Releases 下载与你的平台匹配的安装包，有关手动安装的步骤见下方。图中演示的是已配置 AgyRelay 测试源的 CPA 商店。已经能在「已安装」里看到 AgyRelay 的用户可直接跳到第 2 步。[官方插件目录](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/blob/main/registry.json) · [项目 Releases](https://github.com/longafterx/cpa-agy-relay/releases)
 
 打开 CPA 管理面板，在侧栏点 **插件 → 商店**，搜索 `AgyRelay`。核对插件 ID `cpa-agy-relay` 和仓库 `longafterx/cpa-agy-relay`，点右侧 **安装**。CPA 如弹出第三方插件确认框，按提示输入仓库名并确认。
 
@@ -17,7 +17,7 @@
 <details>
 <summary><strong>商店里搜不到？当前可以这样手动安装</strong></summary>
 
-在与 CPA **操作系统和 CPU 架构一致**的构建环境中，准备好 Go 1.23 或更高版本、Make 和 C 编译器，然后运行：
+如果项目已有 Release，下载对应平台的 ZIP 并解压，即可跳到下面复制动态库的步骤。如果还没有可用的安装包，可以在与 CPA **操作系统和 CPU 架构一致**的构建环境中，准备好 Go 1.23 或更高版本、Make 和 C 编译器，然后运行：
 
 ```sh
 git clone https://github.com/longafterx/cpa-agy-relay.git
