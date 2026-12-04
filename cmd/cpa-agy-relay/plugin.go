@@ -487,7 +487,7 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 		return okEnvelope(struct{}{})
 
 	case methodPluginShutdown:
-		activeProcesses.killAll()
+		activeProcesses.KillAll()
 		retireAllACP()
 		return okEnvelope(struct{}{})
 

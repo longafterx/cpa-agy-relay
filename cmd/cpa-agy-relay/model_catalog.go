@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/longafterx/cpa-agy-relay/internal/process"
 )
 
 const (
@@ -354,7 +356,7 @@ func discoverCatalog(cfg pluginConfig) ([]modelInfo, map[string]string, bool) {
 		defer cancel()
 		binPath := resolveBinaryPath(cfg.BinaryPath)
 		cmd := exec.CommandContext(ctx, binPath, "models")
-		configureSysProcAttr(cmd)
+		process.ConfigureGroup(cmd)
 		applyAccountEnv(cmd, cfg)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
@@ -364,9 +366,9 @@ func discoverCatalog(cfg pluginConfig) ([]modelInfo, map[string]string, bool) {
 		}
 
 		if err := cmd.Start(); err == nil {
-			activeProcesses.add(cmd)
+			activeProcesses.Add(cmd)
 			waitErr := cmd.Wait()
-			activeProcesses.remove(cmd)
+			activeProcesses.Remove(cmd)
 			discovered, mapping := parseAgyModelLines(stdout.String())
 			// Only a clean exit means the listing is complete.
 			if waitErr == nil && len(discovered) > 0 {

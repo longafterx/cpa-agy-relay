@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
 type agyExecution struct {
@@ -200,7 +202,7 @@ func executeNonStream(req rpcExecutorRequest) (executorResponse, error) {
 	if err != nil {
 		return executorResponse{}, err
 	}
-	payload, err := makeChatCompletion(req.Model, declaredToolNames(req.Payload), result)
+	payload, err := makeChatCompletion(req.Model, toolcall.DeclaredNames(req.Payload), result)
 	if err != nil {
 		var pe *pluginError
 		if run.stagedBytes > 0 && errors.As(err, &pe) && pe.Code == "empty_assistant_response" {

@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
+
+	"github.com/longafterx/cpa-agy-relay/internal/process"
+	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
 type agyUsage struct {
@@ -25,7 +27,7 @@ type agyUsage struct {
 
 type agyResult struct {
 	nativeMCP       bool
-	nativeCalls     []openAIToolCall
+	nativeCalls     []toolcall.Call
 	ConversationID  string   `json:"conversation_id"`
 	Status          string   `json:"status"`
 	Response        string   `json:"response"`
@@ -62,42 +64,7 @@ type agyOptions struct {
 	HasTools        bool
 }
 
-type processRegistry struct {
-	sync.Mutex
-	cmds map[*exec.Cmd]struct{}
-}
-
-var activeProcesses = processRegistry{cmds: make(map[*exec.Cmd]struct{})}
-
-func (r *processRegistry) add(cmd *exec.Cmd) {
-	if cmd == nil {
-		return
-	}
-	r.Lock()
-	r.cmds[cmd] = struct{}{}
-	r.Unlock()
-}
-
-func (r *processRegistry) remove(cmd *exec.Cmd) {
-	if cmd == nil {
-		return
-	}
-	r.Lock()
-	delete(r.cmds, cmd)
-	r.Unlock()
-}
-
-func (r *processRegistry) killAll() {
-	r.Lock()
-	cmds := make([]*exec.Cmd, 0, len(r.cmds))
-	for cmd := range r.cmds {
-		cmds = append(cmds, cmd)
-	}
-	r.Unlock()
-	for _, cmd := range cmds {
-		killProcessTree(cmd)
-	}
-}
+var activeProcesses process.Registry
 
 type effortSuffixSpec struct {
 	suffix    string
@@ -445,7 +412,7 @@ func newAgyCommand(ctx context.Context, cfg pluginConfig, opts agyOptions, promp
 		cmd.Dir = cfg.Workdir
 	}
 	applyAccountEnv(cmd, cfg)
-	configureSysProcAttr(cmd)
+	process.ConfigureGroup(cmd)
 	cmd.Stdin = strings.NewReader(prompt)
 	return cmd, nil
 }
@@ -466,9 +433,9 @@ func runAgyJSON(cfg pluginConfig, opts agyOptions, prompt string) (agyResult, st
 	if err := cmd.Start(); err != nil {
 		return agyResult{}, stderr.String(), classifyAgyError(err, stderr.String())
 	}
-	activeProcesses.add(cmd)
+	activeProcesses.Add(cmd)
 	errWait := cmd.Wait()
-	activeProcesses.remove(cmd)
+	activeProcesses.Remove(cmd)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return agyResult{}, stderr.String(), classifyAgyError(ctx.Err(), stderr.String())
 	}
@@ -647,8 +614,8 @@ func executePrintStream(req rpcExecutorRequest, run agyExecution) {
 		closePluginStream(streamID, classifyAgyError(err, stderr.String()))
 		return
 	}
-	activeProcesses.add(cmd)
-	defer activeProcesses.remove(cmd)
+	activeProcesses.Add(cmd)
+	defer activeProcesses.Remove(cmd)
 
 	model := displayModel(req.Model)
 	_ = model
@@ -693,7 +660,7 @@ func executePrintStream(req rpcExecutorRequest, run agyExecution) {
 		case "init":
 			updateConversationID(event.ConversationID)
 			out.startKeepalive(keepaliveInterval, func(error) {
-				killProcessTree(cmd)
+				process.KillTree(cmd)
 				cancel()
 			})
 		case "step_update":
@@ -701,11 +668,11 @@ func executePrintStream(req rpcExecutorRequest, run agyExecution) {
 				streamedText.WriteString(event.StepUpdate.TextDelta)
 
 				if toolDecisionPending {
-					switch toolCallPrefixState(streamedText.String()) {
-					case toolPrefixMatch:
+					switch toolcall.ClassifyPrefix(streamedText.String()) {
+					case toolcall.PrefixMatch:
 						isToolCallStream = true
 						toolDecisionPending = false
-					case toolPrefixNone:
+					case toolcall.PrefixNone:
 						toolDecisionPending = false
 					}
 				}
@@ -717,7 +684,7 @@ func executePrintStream(req rpcExecutorRequest, run agyExecution) {
 				emittedLen = streamedText.Len()
 				if err := emit(map[string]any{"content": pending}, nil, nil); err != nil {
 					out.closeError(err)
-					killProcessTree(cmd)
+					process.KillTree(cmd)
 					_ = cmd.Wait()
 					return
 				}
@@ -783,8 +750,7 @@ func executePrintStream(req rpcExecutorRequest, run agyExecution) {
 		fullResponse = streamedText.String()
 	}
 
-	toolCalls, isToolCall := extractToolCalls(fullResponse, opts.HasTools)
-	toolCalls = normalizeToolCalls(toolCalls, declaredToolNames(req.Payload))
+	toolCalls, isToolCall := toolcall.Parse(fullResponse, toolcall.DeclaredNames(req.Payload), opts.HasTools)
 	if !isToolCall && strings.TrimSpace(fullResponse) == "" {
 		// agy finished without text: it burned the turn on its own built-in tools.
 		// Failing here lets the client walk its fallback chain instead of retrying

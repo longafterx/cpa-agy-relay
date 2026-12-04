@@ -25,7 +25,7 @@ jobs:
           cache: false
       - name: Format check
         run: |
-          unformatted="$(gofmt -l cmd scripts)"
+          unformatted="$(gofmt -l cmd internal scripts)"
           if [ -n "$unformatted" ]; then
             echo "Run 'make fmt'. Unformatted files:"
             echo "$unformatted"

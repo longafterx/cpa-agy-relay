@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/longafterx/cpa-agy-relay/internal/process"
 )
 
 const (
@@ -233,7 +235,7 @@ func startACP(cfg pluginConfig, key string, bridge *mcpBridge) (*acpClient, erro
 	if bridge != nil {
 		bridge.configure(cmd)
 	}
-	configureSysProcAttr(cmd)
+	process.ConfigureGroup(cmd)
 	// The resident process outlives any request context; Cancel is only valid with CommandContext,
 	// and shutdown kills the process group itself.
 	cmd.Cancel = nil

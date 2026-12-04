@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
 const (
@@ -206,9 +208,8 @@ func executeNonStreamACP(req rpcExecutorRequest, cfg pluginConfig, opts agyOptio
 	if err != nil {
 		return agyResult{}, err
 	}
-	declared := declaredToolNames(req.Payload)
-	toolCalls, isToolCall := extractToolCalls(result.Response, len(declared) > 0)
-	toolCalls = normalizeToolCalls(toolCalls, declared)
+	declared := toolcall.DeclaredNames(req.Payload)
+	toolCalls, isToolCall := toolcall.Parse(result.Response, declared, len(declared) > 0)
 	plan.retainConv(conv, result.Response, toolCalls, isToolCall)
 	return result, nil
 }
@@ -259,11 +260,11 @@ func executeStreamACP(req rpcExecutorRequest, cfg pluginConfig, opts agyOptions)
 	onDelta := func(delta string) error {
 		streamed.WriteString(delta)
 		if toolDecisionPending {
-			switch toolCallPrefixState(streamed.String()) {
-			case toolPrefixMatch:
+			switch toolcall.ClassifyPrefix(streamed.String()) {
+			case toolcall.PrefixMatch:
 				isToolCallStream = true
 				toolDecisionPending = false
-			case toolPrefixNone:
+			case toolcall.PrefixNone:
 				toolDecisionPending = false
 			}
 		}
@@ -303,9 +304,8 @@ func executeStreamACP(req rpcExecutorRequest, cfg pluginConfig, opts agyOptions)
 	}
 
 	fullResponse := nonEmpty(result.Response, streamed.String())
-	declared := declaredToolNames(req.Payload)
-	toolCalls, isToolCall := extractToolCalls(fullResponse, opts.HasTools)
-	toolCalls = normalizeToolCalls(toolCalls, declared)
+	declared := toolcall.DeclaredNames(req.Payload)
+	toolCalls, isToolCall := toolcall.Parse(fullResponse, declared, opts.HasTools)
 	isToolCall = isToolCall && opts.HasTools
 	plan.retainConv(conv, fullResponse, toolCalls, isToolCall)
 	if !isToolCall && strings.TrimSpace(fullResponse) == "" {
@@ -326,7 +326,7 @@ func executeStreamACP(req rpcExecutorRequest, cfg pluginConfig, opts agyOptions)
 	}
 }
 
-func finishACPStream(out *chatStream, calls []openAIToolCall, req rpcExecutorRequest, usage agyUsage) error {
+func finishACPStream(out *chatStream, calls []toolcall.Call, req rpcExecutorRequest, usage agyUsage) error {
 	finish := "stop"
 	if len(calls) > 0 {
 		// The stream identifies the first call with index 0 as well.

@@ -25,7 +25,7 @@ mcp-relay:
 	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath -ldflags="-s -w" -o $(RELAY_BINARY) ./cmd/mcp-relay
 
 fmt:
-	gofmt -w cmd scripts
+	gofmt -w cmd internal scripts
 
 test: mcp-relay
 	CGO_ENABLED=1 go test -tags mcp_embed -race ./...

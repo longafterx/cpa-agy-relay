@@ -19,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
 var relayBinary []byte // embedded by make build
@@ -33,7 +35,7 @@ func mcpSecret(n int) string {
 }
 
 type mcpInvocation struct {
-	call   openAIToolCall
+	call   toolcall.Call
 	answer chan []map[string]any
 }
 
@@ -246,9 +248,9 @@ func (b *mcpBridge) serveConn(conn net.Conn) {
 					stopCall()
 				}()
 				call := &mcpInvocation{
-					call: openAIToolCall{
+					call: toolcall.Call{
 						ID: mcpCallPrefix + mcpSecret(16), Type: "function",
-						Function: openAIFunctionCallDesc{Name: name, Arguments: string(p.Arguments)},
+						Function: toolcall.Function{Name: name, Arguments: string(p.Arguments)},
 					},
 					answer: make(chan []map[string]any, 1),
 				}

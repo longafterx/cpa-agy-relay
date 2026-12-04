@@ -1,4 +1,5 @@
-package main
+// Package toolcall extracts OpenAI-compatible tool calls from agy responses.
+package toolcall
 
 import (
 	"bytes"
@@ -11,14 +12,16 @@ import (
 	"unicode"
 )
 
-type openAIToolCall struct {
-	Index    int                    `json:"index,omitempty"`
-	ID       string                 `json:"id"`
-	Type     string                 `json:"type"`
-	Function openAIFunctionCallDesc `json:"function"`
+// Call is a tool invocation in Chat Completions format.
+type Call struct {
+	Index    int      `json:"index,omitempty"`
+	ID       string   `json:"id"`
+	Type     string   `json:"type"`
+	Function Function `json:"function"`
 }
 
-type openAIFunctionCallDesc struct {
+// Function carries the client-facing name and JSON-encoded arguments.
+type Function struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
 }
@@ -28,21 +31,19 @@ type toolCallCandidate struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-// declaredToolNames lists the tool names the client advertised. Bare JSON tool
-// calls are only recovered when the request actually declared tools, so ordinary
-// prose that happens to start with "[" is never mistaken for a tool call.
-func declaredToolNames(payload []byte) []string {
+// DeclaredNames lists the function names advertised in a Chat Completions request.
+func DeclaredNames(payload []byte) []string {
 	var req struct {
 		Tools []json.RawMessage `json:"tools"`
 	}
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return nil
 	}
-	return toolNamesFromSpecs(req.Tools)
+	return NamesFromSpecs(req.Tools)
 }
 
-// toolNamesFromSpecs extracts the advertised function names from tools[].
-func toolNamesFromSpecs(tools []json.RawMessage) []string {
+// NamesFromSpecs extracts the advertised function names from tools[].
+func NamesFromSpecs(tools []json.RawMessage) []string {
 	names := make([]string, 0, len(tools))
 	for _, raw := range tools {
 		var tool struct {
@@ -152,9 +153,9 @@ func fencedToolCallPayloads(text string) []string {
 	return out
 }
 
-// compactJSON removes insignificant whitespace from valid JSON so multi-line
+// CompactJSON removes insignificant whitespace from valid JSON so multi-line
 // tool arguments cannot split single-line SSE frames on translated routes.
-func compactJSON(s string) string {
+func CompactJSON(s string) string {
 	var out bytes.Buffer
 	if json.Compact(&out, []byte(s)) == nil && out.Len() > 0 {
 		return out.String()
@@ -162,10 +163,10 @@ func compactJSON(s string) string {
 	return s
 }
 
-// normalizeArguments renders tool arguments as the single-line JSON text clients expect. Some
+// NormalizeArguments renders tool arguments as the single-line JSON text clients expect. Some
 // models double-encode them as a JSON string ({"command":"ls"} quoted) or pretty-print newlines,
 // which breaks translated SSE frames when embedded raw.
-func normalizeArguments(raw json.RawMessage) string {
+func NormalizeArguments(raw json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
 		return "{}"
@@ -178,12 +179,12 @@ func normalizeArguments(raw json.RawMessage) string {
 				return "{}"
 			}
 			if json.Valid([]byte(unquoted)) {
-				return compactJSON(unquoted)
+				return CompactJSON(unquoted)
 			}
 		}
 	}
 	if json.Valid([]byte(trimmed)) {
-		return compactJSON(trimmed)
+		return CompactJSON(trimmed)
 	}
 	return trimmed
 }
@@ -226,8 +227,11 @@ func lastToolNameSegment(name string) string {
 // strict: exact, then case-insensitive, then an explicit alias, then an equal
 // trailing namespace segment ("tools:subagent" -> "subagent").
 func resolveToolName(name string, declared []string) string {
+	if len(declared) == 0 {
+		return name
+	}
 	trimmed := strings.TrimSpace(name)
-	if trimmed == "" || len(declared) == 0 {
+	if trimmed == "" {
 		return trimmed
 	}
 	for _, candidate := range declared {
@@ -267,17 +271,9 @@ func resolveToolName(name string, declared []string) string {
 	return trimmed
 }
 
-func normalizeToolCalls(calls []openAIToolCall, declared []string) []openAIToolCall {
-	if len(declared) == 0 {
-		return calls
-	}
-	for i := range calls {
-		calls[i].Function.Name = resolveToolName(calls[i].Function.Name, declared)
-	}
-	return calls
-}
-
-func extractToolCalls(response string, allowBare bool) ([]openAIToolCall, bool) {
+// Parse extracts calls and matches their names to the tools declared by the client.
+// When allowBare is true, Parse also accepts a JSON call outside a Markdown fence.
+func Parse(response string, declared []string, allowBare bool) ([]Call, bool) {
 	trimmed := strings.TrimSpace(response)
 
 	// Candidates are tried in order. A bare payload leads when tools were declared
@@ -316,18 +312,18 @@ func extractToolCalls(response string, allowBare bool) ([]openAIToolCall, bool) 
 		return nil, false
 	}
 
-	var calls []openAIToolCall
+	var calls []Call
 	for i, c := range candidates {
 		if strings.TrimSpace(c.Name) == "" {
 			continue
 		}
-		args := normalizeArguments(c.Arguments)
-		calls = append(calls, openAIToolCall{
+		args := NormalizeArguments(c.Arguments)
+		calls = append(calls, Call{
 			Index: i,
 			ID:    fmt.Sprintf("call_%s_%d", newCallID(), i),
 			Type:  "function",
-			Function: openAIFunctionCallDesc{
-				Name:      c.Name,
+			Function: Function{
+				Name:      resolveToolName(c.Name, declared),
 				Arguments: args,
 			},
 		})
@@ -347,34 +343,35 @@ func newCallID() string {
 	return fmt.Sprintf("%d", time.Now().UnixNano())
 }
 
-type toolPrefixState int
+// PrefixState classifies a partial response while the model is still streaming.
+type PrefixState int
 
 const (
-	toolPrefixPending toolPrefixState = iota
-	toolPrefixMatch
-	toolPrefixNone
+	PrefixPending PrefixState = iota
+	PrefixMatch
+	PrefixNone
 )
 
 var toolCallMarkers = []string{"```tool_calls", "```json", "[", "{"}
 
-// toolCallPrefixState reports whether streamed text starts a tool-call block, cannot start one,
+// ClassifyPrefix reports whether streamed text starts a tool-call block, cannot start one,
 // or is still too short to tell (e.g. a lone "`").
-func toolCallPrefixState(text string) toolPrefixState {
+func ClassifyPrefix(text string) PrefixState {
 	trimmed := strings.TrimLeftFunc(text, unicode.IsSpace)
 	if trimmed == "" {
-		return toolPrefixPending
+		return PrefixPending
 	}
 	pending := false
 	for _, marker := range toolCallMarkers {
 		if strings.HasPrefix(trimmed, marker) {
-			return toolPrefixMatch
+			return PrefixMatch
 		}
 		if strings.HasPrefix(marker, trimmed) {
 			pending = true
 		}
 	}
 	if pending {
-		return toolPrefixPending
+		return PrefixPending
 	}
-	return toolPrefixNone
+	return PrefixNone
 }

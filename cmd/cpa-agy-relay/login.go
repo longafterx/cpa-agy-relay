@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/longafterx/cpa-agy-relay/internal/process"
 )
 
 // Adding an account from CLIProxyAPI runs agy's own interactive sign-in under a fresh account
@@ -252,17 +254,17 @@ func startAgyLogin(cfg pluginConfig) (authLoginStartResponse, error) {
 		env = append(env, "DBUS_SESSION_BUS_ADDRESS=/dev/null", "SSH_CONNECTION=127.0.0.1 1 127.0.0.1 22")
 	}
 	cmd.Env = env
-	pty, err := startInPTY(cmd)
+	pty, err := process.StartInPTY(cmd)
 	if err != nil {
 		s.cleanup(true)
 		return authLoginStartResponse{}, fmt.Errorf("start agy sign-in: %w", err)
 	}
 	s.cmd, s.pty = cmd, pty
-	activeProcesses.add(cmd)
+	activeProcesses.Add(cmd)
 	go s.readOutput()
 	go func() {
 		_ = cmd.Wait()
-		activeProcesses.remove(cmd)
+		activeProcesses.Remove(cmd)
 		close(s.exited)
 	}()
 
@@ -362,7 +364,7 @@ func (s *loginSession) finish(keepHome bool) {
 
 func (s *loginSession) cleanup(removeHome bool) {
 	if s.cmd != nil {
-		killProcessTree(s.cmd)
+		process.KillTree(s.cmd)
 		select {
 		case <-s.exited:
 		case <-time.After(5 * time.Second):

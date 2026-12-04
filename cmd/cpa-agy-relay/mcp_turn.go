@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
 type mcpTurn struct {
@@ -91,7 +93,7 @@ func (t *mcpTurn) next(ctx context.Context, messages []chatMessage, required boo
 				}
 			}
 		case call := <-t.bridge.calls:
-			calls, _ := json.Marshal([]openAIToolCall{call.call})
+			calls, _ := json.Marshal([]toolcall.Call{call.call})
 			text, _ := json.Marshal(segment.String())
 			assistant := chatMessage{Role: "assistant", Content: text, ToolCalls: calls}
 			history := append(messages[:len(messages):len(messages)], assistant)
@@ -99,7 +101,7 @@ func (t *mcpTurn) next(ctx context.Context, messages []chatMessage, required boo
 				t.cancel()
 				return agyResult{}, err
 			}
-			return agyResult{nativeMCP: true, nativeCalls: []openAIToolCall{call.call}, Response: segment.String()}, nil
+			return agyResult{nativeMCP: true, nativeCalls: []toolcall.Call{call.call}, Response: segment.String()}, nil
 		case <-t.done:
 			result := t.result
 			result.Response = segment.String()

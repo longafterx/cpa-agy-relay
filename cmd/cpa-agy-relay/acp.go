@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/longafterx/cpa-agy-relay/internal/process"
 )
 
 const (
@@ -198,7 +200,7 @@ func (c *acpClient) alive() bool {
 func (c *acpClient) shutdown(reason error) {
 	c.markDead(reason)
 	_ = c.in.Close()
-	killProcessTree(c.cmd)
+	process.KillTree(c.cmd)
 }
 
 func (c *acpClient) markDead(reason error) {
@@ -244,7 +246,7 @@ func (c *acpClient) readLoop(out io.Reader) {
 		}
 		c.markDead(errors.New("agy acp exited"))
 		// agy spawns a language-server child in its process group; reap the whole group.
-		killProcessTree(c.cmd)
+		process.KillTree(c.cmd)
 		_ = c.cmd.Wait()
 	}()
 	scan := bufio.NewScanner(out)

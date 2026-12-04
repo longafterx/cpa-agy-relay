@@ -13,6 +13,10 @@ Contributions are welcome. The main constraint is architectural: this project sh
 
 ## Development
 
+The two build targets live under `cmd/`. The CPA plugin, including the ACP and MCP sessions, lives in `cmd/cpa-agy-relay/`. Its embedded relay executable is built from `cmd/mcp-relay/`.
+
+Edit `internal/toolcall/` for tool-call parsing and name matching. Edit `internal/process/` for child-process management and login terminal support. Go tests live alongside the code they exercise.
+
 Requirements:
 
 - Go 1.23+

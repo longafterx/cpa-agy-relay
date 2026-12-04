@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
 type chatCompletionRequest struct {
@@ -161,7 +163,7 @@ func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir s
 		}
 		if len(msg.ToolCalls) > 0 && string(msg.ToolCalls) != "null" && string(msg.ToolCalls) != "[]" {
 			b.WriteString("Prior assistant tool calls:\n")
-			b.WriteString(compactJSON(string(msg.ToolCalls)))
+			b.WriteString(toolcall.CompactJSON(string(msg.ToolCalls)))
 			b.WriteByte('\n')
 		}
 	}
@@ -174,10 +176,10 @@ func writeToolInstruction(b *strings.Builder, tools []json.RawMessage) {
 	b.WriteString("[SYSTEM INSTRUCTION: CLIENT-SIDE TOOL CALLING]\n")
 	b.WriteString("The client application has provided the following tools:\n")
 	for _, tool := range tools {
-		b.WriteString(compactJSON(string(tool)))
+		b.WriteString(toolcall.CompactJSON(string(tool)))
 		b.WriteByte('\n')
 	}
-	if names := toolNamesFromSpecs(tools); len(names) > 0 {
+	if names := toolcall.NamesFromSpecs(tools); len(names) > 0 {
 		b.WriteString("\nCall tools by these exact names (case-sensitive), never a paraphrase such as \"Agent\" for \"subagent\": ")
 		b.WriteString(strings.Join(names, ", "))
 		b.WriteString("\n")
@@ -497,8 +499,7 @@ func makeChatCompletion(requestedModel string, declared []string, result agyResu
 	toolCalls := result.nativeCalls
 	isToolCall := len(toolCalls) > 0
 	if !result.nativeMCP {
-		toolCalls, isToolCall = extractToolCalls(result.Response, len(declared) > 0)
-		toolCalls = normalizeToolCalls(toolCalls, declared)
+		toolCalls, isToolCall = toolcall.Parse(result.Response, declared, len(declared) > 0)
 	}
 	if !isToolCall && strings.TrimSpace(result.Response) == "" {
 		return nil, emptyResponseError()

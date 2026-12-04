@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/longafterx/cpa-agy-relay/internal/process"
 )
 
 // Antigravity reports per-account usage limits through the `/usage` slash command:
@@ -139,7 +141,7 @@ func fetchAgyLimits(cfg pluginConfig) (agyLimits, error) {
 		cmd.Dir = cfg.Workdir
 	}
 	applyAccountEnv(cmd, cfg)
-	configureSysProcAttr(cmd)
+	process.ConfigureGroup(cmd)
 	cmd.Stdin = strings.NewReader("/usage\n")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -147,9 +149,9 @@ func fetchAgyLimits(cfg pluginConfig) (agyLimits, error) {
 	if err := cmd.Start(); err != nil {
 		return agyLimits{}, classifyAgyError(err, stderr.String())
 	}
-	activeProcesses.add(cmd)
+	activeProcesses.Add(cmd)
 	errWait := cmd.Wait()
-	activeProcesses.remove(cmd)
+	activeProcesses.Remove(cmd)
 
 	limits, err := parseAgyUsageOutput(stdout.Bytes())
 	if err != nil {

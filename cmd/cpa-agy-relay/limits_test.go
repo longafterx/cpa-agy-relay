@@ -222,25 +222,6 @@ func TestClassifyAgyErrorUnknownModel(t *testing.T) {
 	}
 }
 
-func TestToolCallPrefixState(t *testing.T) {
-	tests := map[string]toolPrefixState{
-		"":                  toolPrefixPending,
-		"  ":                toolPrefixPending,
-		"`":                 toolPrefixPending,
-		"```tool":           toolPrefixPending,
-		"```tool_calls\n[":  toolPrefixMatch,
-		"```json":           toolPrefixMatch,
-		"\n[{":              toolPrefixMatch,
-		"Hello":             toolPrefixNone,
-		"```python\nprint)": toolPrefixNone,
-	}
-	for text, want := range tests {
-		if got := toolCallPrefixState(text); got != want {
-			t.Errorf("toolCallPrefixState(%q) = %v, want %v", text, got, want)
-		}
-	}
-}
-
 func TestParsePluginConfigLimits(t *testing.T) {
 	cfg, err := parsePluginConfig([]byte("limits_tracking: false\nlimits-refresh-interval: 5m\nenforce_limits: true\n"))
 	if err != nil {

@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package process
 
 /*
 #define _XOPEN_SOURCE 600
@@ -35,10 +35,10 @@ import (
 	"unsafe"
 )
 
-// startInPTY starts cmd attached to a new pseudo-terminal and returns its controlling side.
+// StartInPTY starts cmd attached to a new pseudo-terminal and returns its controlling side.
 // agy only offers sign-in through its interactive terminal UI, which needs a real TTY.
 // The terminal is very wide so long URLs are printed on one line.
-func startInPTY(cmd *exec.Cmd) (*os.File, error) {
+func StartInPTY(cmd *exec.Cmd) (*os.File, error) {
 	name := make([]byte, 256)
 	fd := C.open_pty((*C.char)(unsafe.Pointer(&name[0])), C.size_t(len(name)), 4000, 50)
 	if fd < 0 {

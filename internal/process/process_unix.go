@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package process
 
 import (
 	"os/exec"
@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func configureSysProcAttr(cmd *exec.Cmd) {
+func ConfigureGroup(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
 	}
@@ -24,7 +24,7 @@ func configureSysProcAttr(cmd *exec.Cmd) {
 	cmd.WaitDelay = 5 * time.Second
 }
 
-func killProcessTree(cmd *exec.Cmd) {
+func KillTree(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
 		return
 	}

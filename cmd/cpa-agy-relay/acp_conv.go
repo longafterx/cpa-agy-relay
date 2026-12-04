@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
 // Session reuse: Antigravity only hits its prompt cache inside one session, so a finished turn stays
@@ -194,7 +196,7 @@ func planACP(req rpcExecutorRequest, opts agyOptions, cfg pluginConfig) (*acpPla
 }
 
 // retainConv keeps a finished turn's session for the request that will carry this reply as history.
-func (p *acpPlan) retainConv(conv *acpConv, reply string, toolCalls []openAIToolCall, isToolCall bool) {
+func (p *acpPlan) retainConv(conv *acpConv, reply string, toolCalls []toolcall.Call, isToolCall bool) {
 	if conv == nil {
 		return
 	}
@@ -345,7 +347,7 @@ func canonToolCalls(raw json.RawMessage) []string {
 	}
 	out := make([]string, 0, len(calls))
 	for _, c := range calls {
-		out = append(out, c.Function.Name+"("+canonJSON(json.RawMessage(normalizeArguments(c.Function.Arguments)))+")")
+		out = append(out, c.Function.Name+"("+canonJSON(json.RawMessage(toolcall.NormalizeArguments(c.Function.Arguments)))+")")
 	}
 	sort.Strings(out)
 	return out
