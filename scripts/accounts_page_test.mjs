@@ -19,42 +19,7 @@ function rememberedLogin(version, apiBase) {
   return `enc::v${version}::${bytes.toString('base64')}`;
 }
 
-async function accountsPageRequests(login) {
-  const requests = [];
-  const element = {
-    classList: { add() {}, toggle() {} },
-    addEventListener() {}, removeAttribute() {}, setAttribute() {}, replaceChildren() {}, append() {},
-  };
-  const window = {};
-  window.parent = window;
-  runInNewContext(script, {
-    window, TextEncoder, TextDecoder, atob, URL,
-    document: { getElementById: () => element, createElement: () => element, createTextNode: (text) => text },
-    location: { host, origin }, navigator: { userAgent },
-    localStorage: { getItem: (key) => key === 'cli-proxy-auth' ? login : null },
-    fetch: async (url, { headers }) => {
-      requests.push({ url, authorization: headers.Authorization });
-      return { ok: true, json: async () => ({ accounts: [] }) };
-    },
-  });
-  await new Promise(setImmediate);
-  return requests;
-}
-
-for (const version of [1, 2]) {
-  test(`reuses a same-origin CPAMC v${version} remembered login`, async () => {
-    assert.deepEqual(await accountsPageRequests(rememberedLogin(version, origin)), [
-      { url: '/v0/management/agy-relay/accounts', authorization: `Bearer ${managementKey}` },
-    ]);
-  });
-}
-
-test('does not send a remembered key for a different origin', async () => {
-  assert.deepEqual(await accountsPageRequests(rememberedLogin(2, 'http://127.0.0.1:8317')), []);
-});
-
-test('shows and copies the raw sign-in URL and clears it on cancel', async () => {
-  const signInUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=abc123';
+function pageElements() {
   const elements = new Map();
   const makeEl = (id = '') => {
     const classes = new Set();
@@ -94,12 +59,52 @@ test('shows and copies the raw sign-in URL and clears it on cancel', async () =>
     if (!elements.has(id)) elements.set(id, makeEl(id));
     return elements.get(id);
   };
+  return { getElementById, makeEl };
+}
+
+async function accountsPageRequests(login) {
+  const requests = [];
+  const element = {
+    classList: { add() {}, toggle() {} },
+    addEventListener() {}, removeAttribute() {}, setAttribute() {}, replaceChildren() {}, append() {},
+  };
+  const window = { addEventListener() {} };
+  window.parent = window;
+  runInNewContext(script, {
+    window, TextEncoder, TextDecoder, atob, URL,
+    document: { documentElement: {}, querySelectorAll: () => [], getElementById: () => element, createElement: () => element, createTextNode: (text) => text },
+    location: { host, origin }, navigator: { userAgent },
+    localStorage: { getItem: (key) => key === 'cli-proxy-auth' ? login : null },
+    fetch: async (url, { headers }) => {
+      requests.push({ url, authorization: headers.Authorization });
+      return { ok: true, json: async () => ({ accounts: [] }) };
+    },
+  });
+  await new Promise(setImmediate);
+  return requests;
+}
+
+for (const version of [1, 2]) {
+  test(`reuses a same-origin CPAMC v${version} remembered login`, async () => {
+    assert.deepEqual(await accountsPageRequests(rememberedLogin(version, origin)), [
+      { url: '/v0/management/agy-relay/accounts', authorization: `Bearer ${managementKey}` },
+    ]);
+  });
+}
+
+test('does not send a remembered key for a different origin', async () => {
+  assert.deepEqual(await accountsPageRequests(rememberedLogin(2, 'http://127.0.0.1:8317')), []);
+});
+
+test('shows and copies the raw sign-in URL and clears it on cancel', async () => {
+  const signInUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=abc123';
+  const { getElementById, makeEl } = pageElements();
   const copied = [];
-  const window = {};
+  const window = { addEventListener() {} };
   window.parent = window;
   runInNewContext(script, {
     window, TextEncoder, TextDecoder, atob, URL, setTimeout, clearTimeout,
-    document: { getElementById, createElement: () => makeEl(), createTextNode: (text) => text },
+    document: { documentElement: {}, querySelectorAll: () => [], getElementById, createElement: () => makeEl(), createTextNode: (text) => text },
     location: { host, origin },
     navigator: {
       userAgent,
@@ -141,51 +146,13 @@ test('ignores stale copy completion after cancel and restart', async () => {
   let loginCall = 0;
   let resolveCopy;
   let execCommandCalls = 0;
-  const elements = new Map();
-  const makeEl = (id = '') => {
-    const classes = new Set();
-    const listeners = new Map();
-    return {
-      id,
-      value: '',
-      href: '',
-      textContent: '',
-      disabled: false,
-      checked: false,
-      open: false,
-      className: '',
-      classList: {
-        add: (...names) => names.forEach((n) => classes.add(n)),
-        remove: (...names) => names.forEach((n) => classes.delete(n)),
-        toggle: (name, force) => (force === undefined ? (classes.has(name) ? classes.delete(name) : classes.add(name)) : (force ? classes.add(name) : classes.delete(name))),
-        contains: (name) => classes.has(name),
-      },
-      addEventListener: (type, fn) => {
-        if (!listeners.has(type)) listeners.set(type, []);
-        listeners.get(type).push(fn);
-      },
-      dispatch: async (type, ev = { preventDefault() {} }) => {
-        for (const fn of listeners.get(type) || []) await fn(ev);
-      },
-      removeAttribute(attr) { if (attr === 'href') this.href = ''; },
-      setAttribute() {},
-      replaceChildren() {},
-      append() {},
-      focus() {},
-      select() {},
-      close() {},
-    };
-  };
-  const getElementById = (id) => {
-    if (!elements.has(id)) elements.set(id, makeEl(id));
-    return elements.get(id);
-  };
-  const window = {};
+  const { getElementById, makeEl } = pageElements();
+  const window = { addEventListener() {} };
   window.parent = window;
   runInNewContext(script, {
     window, TextEncoder, TextDecoder, atob, URL, setTimeout, clearTimeout,
     document: {
-      getElementById,
+      documentElement: {}, querySelectorAll: () => [], getElementById,
       createElement: () => makeEl(),
       createTextNode: (text) => text,
       execCommand: () => { execCommandCalls += 1; return true; },
@@ -220,4 +187,56 @@ test('ignores stale copy completion after cancel and restart', async () => {
   await pendingCopy;
   assert.equal(getElementById('copyLoginUrlBtn').textContent, 'Copy URL');
   assert.equal(execCommandCalls, 0);
+});
+
+test('tracks the panel language while an OAuth form is open', async () => {
+  const { getElementById, makeEl } = pageElements();
+  const addButton = getElementById('addBtn');
+  addButton.textContent = 'Add account';
+  addButton.dataset = { zh: '添加账号' };
+  const document = {
+    documentElement: {}, getElementById, createElement: () => makeEl(),
+    querySelectorAll: () => [addButton],
+  };
+  const panelRoot = { lang: 'zh-TW' };
+  const window = { parent: { document: { documentElement: panelRoot } }, addEventListener() {} };
+  let update;
+  class MutationObserver {
+    constructor(callback) { update = callback; }
+    observe(target, options) {
+      assert.equal(target, panelRoot);
+      assert.deepEqual([...options.attributeFilter], ['lang']);
+    }
+  }
+  const requests = [];
+  const url = 'https://accounts.google.com/example';
+  runInNewContext(script, {
+    window, document, MutationObserver, URL, TextEncoder, TextDecoder, atob,
+    location: { host, origin }, navigator: { language: 'en-US', userAgent },
+    localStorage: { getItem: key => key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null },
+    fetch: async path => {
+      requests.push(path);
+      const data = path.endsWith('/accounts') ? { accounts: [] } : { url, state: 'st-1' };
+      return { ok: true, json: async () => data };
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(document.documentElement.lang, 'zh-CN');
+  assert.equal(addButton.textContent, '添加账号');
+  await addButton.dispatch('click');
+  const code = getElementById('codeInput');
+  code.value = 'partly-entered-code';
+
+  for (const lang of ['en', 'zh-CN', 'ru']) {
+    panelRoot.lang = lang;
+    update();
+    const chinese = lang === 'zh-CN';
+    assert.equal(document.documentElement.lang, chinese ? 'zh-CN' : 'en');
+    assert.equal(addButton.textContent, chinese ? '添加账号' : 'Add account');
+    assert.equal(getElementById('addStatus').textContent, chinese ? '等待你完成登录。' : 'Waiting for you to sign in.');
+    assert.equal(code.placeholder, chinese ? '授权码或回调地址' : 'Authorization code or callback URL');
+    assert.equal(code.value, 'partly-entered-code');
+    assert.equal(getElementById('loginUrlInput').value, url);
+  }
+  assert.deepEqual(requests, ['/v0/management/agy-relay/accounts', '/v8/management/oauth/auth-url?provider=agy-relay']);
 });

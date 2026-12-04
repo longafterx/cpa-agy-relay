@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgyRelay accounts</title>
+<title data-zh="AgyRelay 账号">AgyRelay accounts</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -61,6 +61,7 @@
   .empty-state { color: var(--muted); padding: 24px; text-align: center; border: 1px dashed var(--border); border-radius: 8px; }
   details { margin: 20px 0 0; color: var(--muted); }
   summary { cursor: pointer; color: var(--fg); }
+  html[lang="en"] p[lang="zh-CN"], html[lang="zh-CN"] p[lang="en"] { display: none; }
   details p { max-width: 70ch; }
   dialog.panel { max-width: min(420px, calc(100% - 24px)); margin: auto; color: var(--fg); }
   dialog::backdrop { background: rgb(0 0 0 / 45%); }
@@ -68,40 +69,40 @@
 </style>
 </head>
 <body>
-<h1>AgyRelay accounts</h1>
-<p class="lead">Manage the accounts CLIProxyAPI uses to run Antigravity requests and check each account’s usage limits.</p>
+<h1 data-zh="AgyRelay 账号">AgyRelay accounts</h1>
+<p class="lead" data-zh="管理 CLIProxyAPI 用于发送 Antigravity 请求的账号，查看各账号的剩余额度。">Manage the accounts CLIProxyAPI uses to run Antigravity requests and check each account’s usage limits.</p>
 
 <main>
   <div class="toolbar">
-    <button id="addBtn" class="primary" disabled>Add account</button>
+    <button id="addBtn" class="primary" disabled data-zh="添加账号">Add account</button>
     <button id="refreshBtn" disabled>Refresh limits</button>
-    <label class="privacy"><input id="privacyToggle" type="checkbox"> Hide email addresses</label>
+    <label class="privacy"><input id="privacyToggle" type="checkbox"> <span data-zh="隐藏邮箱地址">Hide email addresses</span></label>
   </div>
 
   <div id="message" class="msg hidden" role="status"></div>
   <div id="accessNote" class="panel hidden">
-    <h2>Connect to CLIProxyAPI</h2>
-    <p>Sign in to the management panel and select this plugin on the OAuth login page to add an account.</p>
-    <a href="/management.html#/oauth" target="_top">Open OAuth login</a>
+    <h2 data-zh="连接到 CLIProxyAPI">Connect to CLIProxyAPI</h2>
+    <p data-zh="请先登录管理面板，再到 OAuth 登录页选择此插件并添加账号。">Sign in to the management panel and select this plugin on the OAuth login page to add an account.</p>
+    <a href="/management.html#/oauth" target="_top" data-zh="打开 OAuth 登录页">Open OAuth login</a>
   </div>
 
   <div id="addPanel" class="panel hidden">
-    <h2>Add an Antigravity account</h2>
+    <h2 data-zh="添加 Antigravity 账号">Add an Antigravity account</h2>
     <ol>
       <li>
-        <div>Open the Google sign-in URL below (or copy it to open in another browser profile) and sign in with the account you want to add.</div>
+        <div data-zh="打开下方的 Google 登录链接，使用要添加的账号登录。也可以复制链接，在另一个浏览器配置文件中打开。">Open the Google sign-in URL below (or copy it to open in another browser profile) and sign in with the account you want to add.</div>
         <div id="loginUrlRow" class="row hidden" style="margin-top:8px">
           <input id="loginUrlInput" class="url-input" type="text" readonly aria-label="Google sign-in URL" spellcheck="false">
           <button id="copyLoginUrlBtn" type="button">Copy URL</button>
-          <a id="loginLink" class="btn" href="#" target="_blank" rel="noopener noreferrer">Open Google sign-in</a>
+          <a id="loginLink" class="btn" href="#" target="_blank" rel="noopener noreferrer" data-zh="打开 Google 登录页">Open Google sign-in</a>
         </div>
       </li>
-      <li>Google then shows an authorization code. Copy it and paste it here.</li>
+      <li data-zh="复制 Google 显示的授权码，粘贴到下方输入框。">Google then shows an authorization code. Copy it and paste it here.</li>
     </ol>
     <form id="codeForm" class="row">
       <input id="codeInput" type="text" aria-label="Authorization code or callback URL" autocomplete="off" placeholder="Authorization code or callback URL">
-      <button id="codeBtn" class="primary" type="submit" disabled>Add</button>
-      <button id="cancelBtn" type="button">Cancel</button>
+      <button id="codeBtn" class="primary" type="submit" disabled data-zh="添加">Add</button>
+      <button id="cancelBtn" type="button" data-zh="取消">Cancel</button>
     </form>
     <div id="addStatus" class="meta" role="status" style="margin-top:8px"></div>
   </div>
@@ -111,17 +112,18 @@
 
   <dialog id="removeDialog" class="panel" aria-labelledby="removeTitle" aria-describedby="removeHelp">
     <h2 id="removeTitle">Remove account?</h2>
-    <p id="removeHelp">This removes the credential from CLIProxyAPI but keeps the agy home and its sign-in. If this account is imported automatically, it can return after reconfiguration. Disable it instead to keep it out of rotation.</p>
+    <p id="removeHelp" data-zh="移除后，agy 的主目录和登录状态会保留。自动导入的账号可能在重新配置后再次出现。如果只想停止向该账号分配请求，请选择“停用”。">This removes the credential from CLIProxyAPI but keeps the agy home and its sign-in. If this account is imported automatically, it can return after reconfiguration. Disable it instead to keep it out of rotation.</p>
     <form method="dialog" class="row">
-      <button value="keep" autofocus>Keep account</button>
-      <button value="remove" class="danger">Remove account</button>
+      <button value="keep" autofocus data-zh="保留账号">Keep account</button>
+      <button value="remove" class="danger" data-zh="移除账号">Remove account</button>
     </form>
   </dialog>
 
   <details>
-    <summary>How multiple accounts work</summary>
-    <p>Each account has its own sign-in, settings, conversations, and usage limits. New chats follow CLIProxyAPI’s routing strategy. By default, round-robin spreads requests across eligible accounts of the same priority; it does not split token usage equally.</p>
-    <p>When your chat client sends back a conversation ID, that chat stays on its original account (and uses <code>print</code> mode). A client can continue it on another account by starting a new session with the chat history or a summary. With <code>mode: acp</code>, chats reuse the account's matching session by transcript fingerprint, and CLIProxyAPI's session affinity keeps a chat on one account. This page manages accounts, not chats.</p>
+    <summary data-zh="多个账号如何分配请求">How multiple accounts work</summary>
+    <p data-zh="每个账号独立保存登录状态、设置和会话，也各有自己的额度。新会话遵循 CLIProxyAPI 的路由策略。默认轮询会把请求依次分给同一优先级的可用账号，各账号实际消耗的 token 数可能不同。">Each account has its own sign-in, settings, conversations, and usage limits. New chats follow CLIProxyAPI’s routing strategy. By default, round-robin spreads requests across eligible accounts of the same priority; it does not split token usage equally.</p>
+    <p lang="en">When your chat client sends back a conversation ID, that chat stays on its original account (and uses <code>print</code> mode). A client can continue it on another account by starting a new session with the chat history or a summary. With <code>mode: acp</code>, chats reuse the account's matching session by transcript fingerprint, and CLIProxyAPI's session affinity keeps a chat on one account. This page manages accounts, not chats.</p>
+    <p lang="zh-CN">客户端传回会话 ID 时，会话使用原账号并进入 <code>print</code> 模式。要换账号继续，可以携带聊天记录或摘要新建会话。使用 <code>mode: acp</code> 时，插件根据聊天记录的指纹复用该账号下匹配的会话，CLIProxyAPI 的会话亲和性让同一对话继续使用同一账号。此页面用于管理账号。</p>
   </details>
 </main>
 
@@ -133,6 +135,74 @@
   const LEGACY_ENC_PREFIX = 'enc::v1::';
   const PRIVACY_STORE = 'agy-relay-accounts-hide-email';
   const $ = (id) => document.getElementById(id);
+  const zh = {
+    'Refresh limits': '刷新额度', 'Refreshing…': '正在刷新…', 'Loading accounts…': '正在加载账号…',
+    'Enabled': '已启用', 'Disabled': '已停用', 'Not signed in': '未登录',
+    'Enable': '启用', 'Disable': '停用', 'Remove': '移除',
+    'Remove account?': '移除账号？', 'Remove {account}?': '移除 {account}？', 'Account {number}': '账号 {number}',
+    '{enabled} enabled · {disabled} disabled · {unsigned} not signed in': '已启用 {enabled} 个 · 已停用 {disabled} 个 · 未登录 {unsigned} 个',
+    'Usage tracking is off': '用量跟踪已关闭',
+    'No Antigravity accounts yet. Click “Add account” to sign one in.': '还没有 Antigravity 账号。点击“添加账号”即可登录。',
+    'Home: {path}': '主目录：{path}', 'CLIProxyAPI user home': 'CLIProxyAPI 用户主目录',
+    'Gemini Models': 'Gemini 模型', 'Claude and GPT models': 'Claude 和 GPT 模型',
+    'weekly': '每周', '5h': '5 小时', 'off': '不限', 'Not limited': '无额度限制',
+    'Resets {time}': '重置时间：{time}', 'Limits checked {time}': '额度查询时间：{time}',
+    'Could not refresh limits. Showing previous values.': '额度刷新失败，当前显示上次查询的结果。',
+    'Account details unavailable.': '无法获取账号详情。', '[hidden]': '[已隐藏]',
+    'Google sign-in URL': 'Google 登录链接', 'Authorization code or callback URL': '授权码或回调地址',
+    'Starting agy sign-in…': '正在启动 agy 登录…', 'Waiting for you to sign in.': '等待你完成登录。',
+    'Signing in with agy…': 'agy 正在登录…', 'Copy URL': '复制链接', 'Copied': '已复制',
+    'Account added.': '已添加账号。', 'Account disabled.': '已停用账号。', 'Account enabled.': '已启用账号。',
+    'Account removed.': '已移除账号。', 'Sign-in failed.': '登录失败。',
+    'Could not load accounts.': '无法加载账号。', 'Could not remove the account.': '无法移除账号。',
+    'Could not change account status.': '无法更改账号状态。', 'Could not start sign-in.': '无法启动登录。',
+    'Could not submit the authorization code.': '无法提交授权码。', 'Could not check sign-in status.': '无法查询登录状态。',
+    'Could not copy automatically. Press Ctrl+C / Cmd+C to copy the selected URL.': '自动复制失败。请按 Ctrl+C 或 Cmd+C 复制选中的链接。',
+    'Unexpected response from CLIProxyAPI.': 'CLIProxyAPI 返回了意外的响应。',
+    'CLIProxyAPI did not return a sign-in link.': 'CLIProxyAPI 未返回登录链接。',
+    'The sign-in link must use HTTPS.': '登录链接必须使用 HTTPS。', 'The accounts request failed.': '账号请求失败。',
+  };
+  const staticLabels = Array.from(document.querySelectorAll('[data-zh]'), node => [node, node.textContent]);
+  let locale;
+  function t(english, values) {
+    const template = locale === 'zh-CN' && Object.hasOwn(zh, english) ? zh[english] : english;
+    return values ? template.replace(/\{(\w+)\}/g, (_, key) => values[key]) : template;
+  }
+
+  function syncLanguage() {
+    let panelRoot;
+    try {
+      if (window.parent !== window) panelRoot = window.parent.document.documentElement;
+    } catch (_) { /* Cross-origin embeds cannot read the panel document. */ }
+    function apply() {
+      let language = panelRoot?.lang;
+      if (!language) {
+        try {
+          const saved = JSON.parse(localStorage.getItem('cli-proxy-language'));
+          language = saved?.state?.language;
+        } catch (_) {}
+      }
+      const next = /^zh(?:-|$)/i.test(language || navigator.language || '') ? 'zh-CN' : 'en';
+      if (locale === next) return;
+      locale = next;
+      document.documentElement.lang = locale;
+      for (const [node, english] of staticLabels) node.textContent = locale === 'zh-CN' ? node.dataset.zh : english;
+      $('loginUrlInput').setAttribute('aria-label', t('Google sign-in URL'));
+      const codeLabel = t('Authorization code or callback URL');
+      $('codeInput').setAttribute('aria-label', codeLabel);
+      $('codeInput').placeholder = codeLabel;
+      render();
+      renderMessage();
+    }
+    if (panelRoot) {
+      const observer = new MutationObserver(apply);
+      observer.observe(panelRoot, { attributes: true, attributeFilter: ['lang'] });
+      window.addEventListener('pagehide', event => { if (!event.persisted) observer.disconnect(); });
+    }
+    window.addEventListener('storage', event => { if (event.key === 'cli-proxy-language' || event.key === null) apply(); });
+    apply();
+  }
+
   let login = null;
   let copyTimer = null;
   let report = null;
@@ -196,7 +266,7 @@
     });
     let data = null;
     try { data = await res.json(); } catch (_) {}
-    if (!res.ok) throw requestError(res.status, (data && (data.message || data.error)) || `Request failed (${res.status}).`);
+    if (!res.ok) throw requestError(res.status, (data && (data.message || data.error)) || `HTTP ${res.status}`);
     return data;
   }
 
@@ -228,7 +298,7 @@
 
   function renderMessage() {
     const el = $('message');
-    el.textContent = message ? [message.text, hideEmail ? '' : message.detail].filter(Boolean).join(' ') : '';
+    el.textContent = message ? [t(message.text), hideEmail ? '' : t(message.detail)].filter(Boolean).join(' ') : '';
     el.className = 'msg ' + (message?.kind || '');
     el.classList.toggle('hidden', !el.textContent);
   }
@@ -263,29 +333,29 @@
     const fill = el('span');
     fill.style.width = (frac === null ? 0 : Math.max(0, Math.min(1, frac)) * 100) + '%';
     if (frac !== null && frac <= 0) fill.className = 'empty'; else if (frac !== null && frac < 0.2) fill.className = 'low';
-    const reset = b.reset_time ? 'Resets ' + new Date(b.reset_time).toLocaleString() : '';
-    const row = el('div', { class: 'bucket', title: disabled ? 'Not limited' : reset },
-      el('span', {}, quotaLabel(b.window || b.id)), el('div', { class: 'bar' }, fill), el('span', {}, disabled ? 'off' : pct));
+    const reset = b.reset_time ? t('Resets {time}', { time: new Date(b.reset_time).toLocaleString(locale) }) : '';
+    const row = el('div', { class: 'bucket', title: disabled ? t('Not limited') : reset },
+      el('span', {}, quotaLabel(b.window || b.id)), el('div', { class: 'bar' }, fill), el('span', {}, disabled ? t('off') : pct));
     return row;
   }
 
   function quotaLabel(value) {
-    const label = value || '';
-    return hideEmail ? label.replace(/\S+@\S+/g, '[hidden]') : label;
+    const label = t(value || '');
+    return hideEmail ? label.replace(/\S+@\S+/g, t('[hidden]')) : label;
   }
 
   function accountLabel(acc, index) {
-    return hideEmail ? `Account ${index + 1}` : (acc.email || acc.file);
+    return hideEmail ? t('Account {number}', { number: index + 1 }) : (acc.email || acc.file);
   }
 
   function accountCard(acc, index) {
     const who = accountLabel(acc, index);
-    const status = acc.disabled ? el('span', { class: 'badge off' }, 'Disabled')
-      : acc.signed_in ? el('span', { class: 'badge ok' }, 'Enabled')
-      : el('span', { class: 'badge bad' }, 'Not signed in');
-    const action = acc.disabled ? 'Enable' : 'Disable';
+    const status = acc.disabled ? el('span', { class: 'badge off' }, t('Disabled'))
+      : acc.signed_in ? el('span', { class: 'badge ok' }, t('Enabled'))
+      : el('span', { class: 'badge bad' }, t('Not signed in'));
+    const action = acc.disabled ? t('Enable') : t('Disable');
     const toggle = el('button', { 'aria-label': `${action} ${who}`, onclick: () => setDisabled(acc, !acc.disabled) }, action);
-    const remove = el('button', { class: 'danger', 'aria-label': `Remove ${who}`, onclick: () => askToRemove(acc, index) }, 'Remove');
+    const remove = el('button', { class: 'danger', 'aria-label': `${t('Remove')} ${who}`, onclick: () => askToRemove(acc, index) }, t('Remove'));
     toggle.disabled = remove.disabled = loading || mutating;
     const groups = el('div', { class: 'groups' });
     for (const g of acc.groups || []) {
@@ -295,12 +365,12 @@
       el('header', {},
         el('div', {},
           el('div', { class: 'who' }, el('span', {}, who), status),
-          hideEmail ? null : el('div', { class: 'meta' }, acc.home ? 'Home: ' + acc.home : 'Home: CLIProxyAPI user home', ' · ', acc.file)),
+          hideEmail ? null : el('div', { class: 'meta' }, t('Home: {path}', { path: acc.home || t('CLIProxyAPI user home') }), ' · ', acc.file)),
         el('div', { class: 'row' }, toggle, remove)),
       groups.children.length ? groups : null,
-      acc.fetched_at && !acc.error ? el('div', { class: 'meta' }, 'Limits checked ' + new Date(acc.fetched_at).toLocaleString()) : null,
+      acc.fetched_at && !acc.error ? el('div', { class: 'meta' }, t('Limits checked {time}', { time: new Date(acc.fetched_at).toLocaleString(locale) })) : null,
       acc.error ? el('div', { class: 'err' },
-        groups.children.length ? 'Could not refresh limits. Showing previous values. ' : 'Account details unavailable. ',
+        t(groups.children.length ? 'Could not refresh limits. Showing previous values.' : 'Account details unavailable.'), ' ',
         hideEmail ? '' : acc.error) : null);
   }
 
@@ -309,10 +379,13 @@
     $('accessNote').classList.toggle('hidden', !disconnected);
     $('addBtn').disabled = disconnected || !report || loading || mutating || Boolean(login);
     $('refreshBtn').disabled = disconnected || loading || mutating;
-    $('refreshBtn').textContent = loading ? 'Refreshing…' : 'Refresh limits';
+    $('refreshBtn').textContent = t(loading ? 'Refreshing…' : 'Refresh limits');
+    $('copyLoginUrlBtn').textContent = t(copyTimer ? 'Copied' : 'Copy URL');
+    $('addStatus').textContent = t(login?.status || '');
+    renderRemovalTitle();
     list.setAttribute('aria-busy', String(loading));
     if (!report) {
-      $('summary').textContent = loading && !disconnected ? 'Loading accounts…' : '';
+      $('summary').textContent = loading && !disconnected ? t('Loading accounts…') : '';
       list.replaceChildren();
       return;
     }
@@ -320,12 +393,12 @@
     const disabled = accounts.filter((account) => account.disabled).length;
     const enabled = accounts.filter((account) => !account.disabled && account.signed_in).length;
     $('summary').textContent = accounts.length
-      ? `${enabled} enabled · ${disabled} disabled · ${accounts.length - disabled - enabled} not signed in` +
-        (tracking ? '' : ' · Usage tracking is off')
+      ? t('{enabled} enabled · {disabled} disabled · {unsigned} not signed in', { enabled, disabled, unsigned: accounts.length - disabled - enabled }) +
+        (tracking ? '' : ' · ' + t('Usage tracking is off'))
       : '';
     list.replaceChildren(...(accounts.length
       ? accounts.map(accountCard)
-      : [el('div', { class: 'empty-state' }, 'No Antigravity accounts yet. Click “Add account” to sign one in.')]));
+      : [el('div', { class: 'empty-state' }, t('No Antigravity accounts yet. Click “Add account” to sign one in.'))]));
   }
 
   async function load(refresh) {
@@ -370,17 +443,23 @@
       });
   }
 
+  function renderRemovalTitle() {
+    $('removeTitle').textContent = pendingRemoval
+      ? t('Remove {account}?', { account: accountLabel(pendingRemoval.account, pendingRemoval.index) })
+      : t('Remove account?');
+  }
+
   function askToRemove(acc, index) {
-    pendingRemoval = acc;
-    $('removeTitle').textContent = `Remove ${accountLabel(acc, index)}?`;
+    pendingRemoval = { account: acc, index };
+    renderRemovalTitle();
     $('removeDialog').returnValue = '';
     $('removeDialog').showModal();
   }
 
   function confirmRemoval() {
-    const acc = pendingRemoval;
+    const acc = pendingRemoval?.account;
     pendingRemoval = null;
-    $('removeTitle').textContent = 'Remove account?';
+    renderRemovalTitle();
     if (!acc || $('removeDialog').returnValue !== 'remove') return;
     return mutate('remove', { file: acc.file }, 'Account removed.', 'Could not remove the account.', () => {
       report.accounts = report.accounts.filter((account) => account !== acc);
@@ -389,15 +468,13 @@
 
   async function startLogin() {
     if (login || !report || loading || mutating || disconnected) return;
-    const attempt = { state: '', timer: null };
+    const attempt = { state: '', timer: null, status: 'Starting agy sign-in…' };
     login = attempt;
     showMessage('');
     render();
-    $('addStatus').textContent = 'Starting agy sign-in…';
     $('addPanel').classList.remove('hidden');
     $('loginUrlRow').classList.add('hidden');
     $('loginUrlInput').value = '';
-    $('copyLoginUrlBtn').textContent = 'Copy URL';
     $('codeInput').disabled = $('codeBtn').disabled = true;
     try {
       const data = await request('start-login');
@@ -409,7 +486,8 @@
       $('loginLink').href = url.href;
       $('loginUrlInput').value = url.href;
       $('loginUrlRow').classList.remove('hidden');
-      $('addStatus').textContent = 'Waiting for you to sign in.';
+      attempt.status = 'Waiting for you to sign in.';
+      $('addStatus').textContent = t(attempt.status);
       $('codeInput').disabled = $('codeBtn').disabled = false;
       $('copyLoginUrlBtn').focus();
     } catch (error) {
@@ -431,7 +509,8 @@
       await request('submit-code', { state: attempt.state, value });
       if (login !== attempt) return;
       $('codeInput').value = '';
-      $('addStatus').textContent = 'Signing in with agy…';
+      attempt.status = 'Signing in with agy…';
+      $('addStatus').textContent = t(attempt.status);
       void pollLogin(attempt);
     } catch (error) {
       if (login !== attempt) return;
@@ -470,7 +549,6 @@
     $('addPanel').classList.add('hidden');
     $('loginUrlRow').classList.add('hidden');
     $('loginUrlInput').value = '';
-    $('copyLoginUrlBtn').textContent = 'Copy URL';
     $('codeInput').value = '';
     $('loginLink').removeAttribute('href');
     render();
@@ -498,11 +576,11 @@
       } catch (_) {}
     }
     if (copied) {
-      $('copyLoginUrlBtn').textContent = 'Copied';
+      $('copyLoginUrlBtn').textContent = t('Copied');
       if (copyTimer) clearTimeout(copyTimer);
       copyTimer = setTimeout(() => {
         copyTimer = null;
-        $('copyLoginUrlBtn').textContent = 'Copy URL';
+        $('copyLoginUrlBtn').textContent = t('Copy URL');
       }, 2000);
     } else {
       $('loginUrlInput').focus();
@@ -534,6 +612,7 @@
     endLogin();
     await cancelSession(state);
   });
+  syncLanguage();
   if (panelKey()) void load(false);
   else disconnect();
 })();
