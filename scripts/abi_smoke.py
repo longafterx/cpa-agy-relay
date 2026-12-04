@@ -8,6 +8,7 @@ import ctypes
 import json
 import os
 import pathlib
+import queue
 import stat
 import sys
 import tempfile
@@ -26,6 +27,25 @@ Call = ctypes.CFUNCTYPE(
 )
 Free = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_size_t)
 Shutdown = ctypes.CFUNCTYPE(None)
+
+
+HostCall = ctypes.CFUNCTYPE(
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.c_char_p,
+    ctypes.POINTER(ctypes.c_uint8),
+    ctypes.c_size_t,
+    ctypes.POINTER(Buffer),
+)
+
+
+class HostAPI(ctypes.Structure):
+    _fields_ = [
+        ("abi_version", ctypes.c_uint32),
+        ("host_ctx", ctypes.c_void_p),
+        ("call", HostCall),
+        ("free_buffer", Free),
+    ]
 
 
 class PluginAPI(ctypes.Structure):
@@ -66,6 +86,11 @@ if [ "$slash" = "1" ] && [ "$stdin" = "/usage" ]; then
   printf '%s\\n' '{"status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[{"name":"Mock Models","description":"Models within this group: Mock Model","buckets":[{"id":"mock-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.5,"reset_time":"2099-01-01T00:00:00Z"}]}]}}}'
   exit 0
 fi
+if [ "$format" = "stream-json" ]; then
+  echo '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"mock stream"}}'
+  echo '{"event":"result","result":{"status":"SUCCESS","response":"mock stream"}}'
+  exit 0
+fi
 if [ "$format" = "json" ]; then
   case "$stdin" in
     *"next turn"*)
@@ -98,8 +123,23 @@ def main() -> int:
         lib.cliproxy_plugin_init.argtypes = [ctypes.c_void_p, ctypes.POINTER(PluginAPI)]
         lib.cliproxy_plugin_init.restype = ctypes.c_int
 
+        events = queue.Queue()
+        accepted = ctypes.create_string_buffer(b'{"ok":true}')
+        rejected = ctypes.create_string_buffer(b'{"ok":false,"error":{"code":"closed","message":"stream closed"}}')
+
+        @HostCall
+        def receive(_ctx, method, request, length, response):
+            event = json.loads(ctypes.string_at(request, length))
+            events.put((method, event))
+            fail = method == b"host.stream.emit" and event["stream_id"] == "reject"
+            reply = rejected if fail else accepted
+            response[0] = Buffer(ctypes.addressof(reply), len(reply.value))
+            return int(fail)
+
+        # The two reply buffers live for the duration of the test.
+        host = HostAPI(1, None, receive, Free(lambda _ptr, _len: None))
         api = PluginAPI()
-        rc = lib.cliproxy_plugin_init(None, ctypes.byref(api))
+        rc = lib.cliproxy_plugin_init(ctypes.byref(host), ctypes.byref(api))
         if rc != 0 or api.abi_version != 1:
             raise RuntimeError(f"plugin init failed: rc={rc}, abi={api.abi_version}")
 
@@ -191,6 +231,28 @@ def main() -> int:
         conversation_id = openai_payload.get("conversation_id", "")
         if not conversation_id.startswith("agy.v1."):
             raise RuntimeError(f"expected conversation_id in payload: {openai_payload}")
+
+        # Go returns stream headers immediately, then calls the C host for chunks and closure.
+        for stream_id in ("accept", "reject"):
+            rc, stream = call("executor.execute_stream", {
+                "Model": chat_request["model"],
+                "Payload": base64.b64encode(json.dumps(chat_request).encode()).decode(),
+                "stream_id": stream_id,
+            })
+            assert rc == 0 and stream["result"]["headers"]["Content-Type"] == ["text/event-stream"], stream
+            chunks = []
+            while True:
+                method, event = events.get(timeout=10)
+                assert event["stream_id"] == stream_id, event
+                if method == b"host.stream.close":
+                    break
+                assert method == b"host.stream.emit", method
+                chunks.append(base64.b64decode(event["payload"]))
+            if stream_id == "accept":
+                assert not event.get("error") and chunks[-1] == b"data: [DONE]\n\n", (chunks, event)
+                assert any(b'"content":"mock stream"' in chunk for chunk in chunks), chunks
+            else:
+                assert event["error_detail"]["message"] == "closed: stream closed", event
 
         chat_request["conversation_id"] = conversation_id
         chat_request["messages"] += [

@@ -13,7 +13,7 @@ Contributions are welcome. The main constraint is architectural: this project sh
 
 ## Development
 
-The two build targets live under `cmd/`. The CPA shared-library entry point lives in `cmd/cpa-agy-relay/`. Its Go implementation lives in `internal/plugin/`. Its embedded relay executable is built from `cmd/mcp-relay/`.
+The two build targets live under `cmd/`. The CPA shared-library entry point lives in `cmd/cpa-agy-relay/`. CPA registration, method dispatch, host callbacks and the management page live in `internal/plugin/`. The `internal/agy/` package runs the CLI, manages ACP and MCP sessions, and maintains the per-account model and quota caches. Its embedded relay executable is built from `cmd/mcp-relay/`.
 
 Edit `internal/toolcall/` for tool-call parsing and name matching. Edit `internal/process/` for child-process management and login terminal support. Go tests live alongside the code they exercise.
 

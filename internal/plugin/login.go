@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/longafterx/cpa-agy-relay/internal/agy"
 	"github.com/longafterx/cpa-agy-relay/internal/process"
 )
 
@@ -103,7 +104,7 @@ func parseAgyAuth(req authParseRequest) authParseResponse {
 	if err := json.Unmarshal(req.RawJSON, &meta); err != nil || meta == nil {
 		return authParseResponse{}
 	}
-	if typ, _ := meta["type"].(string); !strings.EqualFold(typ, providerID) {
+	if typ, _ := meta["type"].(string); !strings.EqualFold(typ, agy.ProviderID) {
 		return authParseResponse{}
 	}
 	return authParseResponse{Handled: true, Auth: agyAuthData(req.FileName, meta)}
@@ -118,13 +119,13 @@ func agyAuthData(fileName string, meta map[string]any) authData {
 	disabled, _ := meta["disabled"].(bool)
 	var attributes map[string]string
 	rawHome, _ := meta["home"].(string)
-	if home, err := validateWorkdir(rawHome); err == nil {
-		if fingerprint := sessionHome(home); fingerprint != "" {
-			attributes = map[string]string{sessionHomeAttr: fingerprint}
+	if home, err := agy.ValidateWorkdir(rawHome); err == nil {
+		if fingerprint := agy.SessionHome(home); fingerprint != "" {
+			attributes = map[string]string{agy.SessionHomeAttribute: fingerprint}
 		}
 	}
 	return authData{
-		Provider:    providerID,
+		Provider:    agy.ProviderID,
 		FileName:    fileName,
 		Label:       label,
 		Disabled:    disabled,
@@ -142,7 +143,7 @@ func refreshAgyAuth(req authRefreshRequest) authRefreshResponse {
 		_ = json.Unmarshal(req.StorageJSON, &meta)
 	}
 	if meta == nil {
-		meta = map[string]any{"type": providerID}
+		meta = map[string]any{"type": agy.ProviderID}
 	}
 	auth := agyAuthData("", meta)
 	return authRefreshResponse{Auth: auth, NextRefreshAfter: auth.NextRefreshAfter}
@@ -198,7 +199,7 @@ func (s *loginSession) screenTail() string {
 	return strings.Join(lines, " / ")
 }
 
-func accountsDirFor(cfg pluginConfig) (string, error) {
+func accountsDirFor(cfg agy.Config) (string, error) {
 	if cfg.AccountsDir != "" {
 		return cfg.AccountsDir, nil
 	}
@@ -206,11 +207,11 @@ func accountsDirFor(cfg pluginConfig) (string, error) {
 	if err != nil || home == "" {
 		return "", errors.New("cannot determine a directory for account homes; set accounts_dir")
 	}
-	return filepath.Join(home, "."+providerID+"-accounts"), nil
+	return filepath.Join(home, "."+agy.ProviderID+"-accounts"), nil
 }
 
-func startAgyLogin(cfg pluginConfig) (authLoginStartResponse, error) {
-	if err := validateBinaryPath(cfg.BinaryPath); err != nil {
+func startAgyLogin(cfg agy.Config) (authLoginStartResponse, error) {
+	if err := agy.ValidateBinaryPath(cfg.BinaryPath); err != nil {
 		return authLoginStartResponse{}, err
 	}
 	accountsDir, err := accountsDirFor(cfg)
@@ -243,7 +244,7 @@ func startAgyLogin(cfg pluginConfig) (authLoginStartResponse, error) {
 		return authLoginStartResponse{}, err
 	}
 
-	cmd := exec.Command(resolveBinaryPath(cfg.BinaryPath))
+	cmd := exec.Command(agy.ResolveBinaryPath(cfg.BinaryPath))
 	cmd.Dir = home
 	env := append(os.Environ(),
 		"HOME="+home, "USERPROFILE="+home, "BROWSER="+browser,
@@ -260,11 +261,11 @@ func startAgyLogin(cfg pluginConfig) (authLoginStartResponse, error) {
 		return authLoginStartResponse{}, fmt.Errorf("start agy sign-in: %w", err)
 	}
 	s.cmd, s.pty = cmd, pty
-	activeProcesses.Add(cmd)
+	process.Children.Add(cmd)
 	go s.readOutput()
 	go func() {
 		_ = cmd.Wait()
-		activeProcesses.Remove(cmd)
+		process.Children.Remove(cmd)
 		close(s.exited)
 	}()
 
@@ -290,7 +291,7 @@ func startAgyLogin(cfg pluginConfig) (authLoginStartResponse, error) {
 	loginSessions.Unlock()
 	time.AfterFunc(loginTTL, func() { s.finish(false) })
 
-	return authLoginStartResponse{Provider: providerID, URL: loginURL, State: state, ExpiresAt: s.expiresAt.UTC()}, nil
+	return authLoginStartResponse{Provider: agy.ProviderID, URL: loginURL, State: state, ExpiresAt: s.expiresAt.UTC()}, nil
 }
 
 // readOutput records the terminal output and picks "Google OAuth" when agy asks for a login method.
@@ -374,7 +375,7 @@ func (s *loginSession) cleanup(removeHome bool) {
 		s.pty.Close()
 	}
 	os.RemoveAll(s.helperDir)
-	if removeHome && !accountSignedIn(s.home) {
+	if removeHome && !agy.SignedIn(s.home) {
 		os.RemoveAll(s.home)
 	}
 }
@@ -387,7 +388,7 @@ func pollAgyLogin(state, authDir string) authLoginPollResponse {
 		return authLoginPollResponse{Status: "error", Message: "this Antigravity sign-in expired or was already used; start again"}
 	}
 
-	if accountSignedIn(s.home) {
+	if agy.SignedIn(s.home) {
 		s.finish(true)
 		return authLoginPollResponse{Status: "success", Message: "Antigravity account added", Auth: newAccountAuth(s, authDir)}
 	}
@@ -434,7 +435,7 @@ func readOAuthCallback(authDir, state string) (code, errMsg string, ok bool) {
 	if authDir == "" {
 		return "", "", false
 	}
-	path := filepath.Join(authDir, ".oauth-"+providerID+"-"+state+".oauth")
+	path := filepath.Join(authDir, ".oauth-"+agy.ProviderID+"-"+state+".oauth")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", "", false
@@ -466,7 +467,7 @@ func newAccountAuth(s *loginSession, authDir string) authData {
 			fileName = accountFilePrefix + sanitizeEmailForFilename(email) + "-" + s.name + ".json"
 		}
 	}
-	meta := map[string]any{"type": providerID, "email": email, "label": email, "home": s.home, "disabled": false}
+	meta := map[string]any{"type": agy.ProviderID, "email": email, "label": email, "home": s.home, "disabled": false}
 	_ = markAuthFileIssued(s.home)
 	auth := agyAuthData(fileName, meta)
 	auth.ID = fileName
@@ -478,19 +479,19 @@ func newAccountAuth(s *loginSession, authDir string) authData {
 //go:embed accounts_page.html
 var accountsPageHTML []byte
 
-var accountsManagementPath = "/" + providerID + "/accounts"
+var accountsManagementPath = "/" + agy.ProviderID + "/accounts"
 
 const accountsResourcePath = "/accounts"
 
 type accountReport struct {
-	File      string          `json:"file"`
-	Email     string          `json:"email"`
-	Home      string          `json:"home,omitempty"`
-	Disabled  bool            `json:"disabled"`
-	SignedIn  bool            `json:"signed_in"`
-	FetchedAt string          `json:"fetched_at,omitempty"`
-	Groups    []agyLimitGroup `json:"groups"`
-	Error     string          `json:"error,omitempty"`
+	File      string           `json:"file"`
+	Email     string           `json:"email"`
+	Home      string           `json:"home,omitempty"`
+	Disabled  bool             `json:"disabled"`
+	SignedIn  bool             `json:"signed_in"`
+	FetchedAt string           `json:"fetched_at,omitempty"`
+	Groups    []agy.LimitGroup `json:"groups"`
+	Error     string           `json:"error,omitempty"`
 }
 
 type accountsReport struct {
@@ -499,7 +500,7 @@ type accountsReport struct {
 	Accounts    []accountReport `json:"accounts"`
 }
 
-func listAccounts(cfg pluginConfig, authDir string, refresh bool) accountsReport {
+func listAccounts(cfg agy.Config, authDir string, refresh bool) accountsReport {
 	report := accountsReport{Tracking: cfg.LimitsTracking, Accounts: []accountReport{}}
 	report.AccountsDir, _ = accountsDirFor(cfg)
 	entries, _ := os.ReadDir(authDir)
@@ -516,14 +517,14 @@ func listAccounts(cfg pluginConfig, authDir string, refresh bool) accountsReport
 		if json.Unmarshal(data, &meta) != nil {
 			continue
 		}
-		if typ, _ := meta["type"].(string); !strings.EqualFold(typ, providerID) {
+		if typ, _ := meta["type"].(string); !strings.EqualFold(typ, agy.ProviderID) {
 			continue
 		}
-		acc := accountReport{File: name, Groups: []agyLimitGroup{}}
+		acc := accountReport{File: name, Groups: []agy.LimitGroup{}}
 		acc.Email, _ = meta["email"].(string)
 		acc.Home, _ = meta["home"].(string)
 		acc.Disabled, _ = meta["disabled"].(bool)
-		accCfg, err := withAccount(cfg, meta)
+		accCfg, err := agy.WithAccount(cfg, meta)
 		if err != nil {
 			acc.Error = err.Error()
 			report.Accounts = append(report.Accounts, acc)
@@ -533,7 +534,7 @@ func listAccounts(cfg pluginConfig, authDir string, refresh bool) accountsReport
 		if home == "" {
 			home, _ = os.UserHomeDir()
 		}
-		acc.SignedIn = accountSignedIn(home)
+		acc.SignedIn = agy.SignedIn(home)
 		report.Accounts = append(report.Accounts, acc)
 	}
 
@@ -549,11 +550,8 @@ func listAccounts(cfg pluginConfig, authDir string, refresh bool) accountsReport
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			accCfg, _ := withAccount(cfg, map[string]any{"home": acc.Home})
-			if refresh {
-				markAccountLimitsStale(accCfg)
-			}
-			limits, fetchedAt, err := currentLimits(accCfg)
+			accCfg, _ := agy.WithAccount(cfg, map[string]any{"home": acc.Home})
+			limits, fetchedAt, err := agy.CurrentLimits(accCfg, refresh)
 			if limits != nil {
 				acc.Groups = limits.Groups
 			}
@@ -569,15 +567,8 @@ func listAccounts(cfg pluginConfig, authDir string, refresh bool) accountsReport
 	return report
 }
 
-func markAccountLimitsStale(cfg pluginConfig) {
-	c := limitsCacheFor(cfg)
-	c.Lock()
-	c.stale = true
-	c.Unlock()
-}
-
 func accountsPageResponse() managementResponse {
-	provider, _ := json.Marshal(providerID)
+	provider, _ := json.Marshal(agy.ProviderID)
 	return managementResponse{
 		StatusCode: http.StatusOK,
 		Headers: http.Header{

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/longafterx/cpa-agy-relay/internal/agy"
 )
 
 // HostCall exchanges an encoded request and response with the CPA host.
@@ -55,9 +57,9 @@ func (host HostCall) closeStream(streamID string, err error) {
 	}
 	req := streamCloseRequest{StreamID: streamID}
 	if err != nil {
-		pe := asPluginError(err)
+		pe := agy.AsError(err)
 		req.Error = strings.TrimSpace(pe.Message)
-		req.ErrorDetail = pe.envelopeError()
+		req.ErrorDetail = errorDetail(pe)
 	}
 	_ = host.send(methodHostStreamClose, req)
 }

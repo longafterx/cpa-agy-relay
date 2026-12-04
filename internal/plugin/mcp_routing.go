@@ -5,14 +5,29 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"github.com/longafterx/cpa-agy-relay/internal/agy"
 )
 
 const mcpRoutingHeader = "X-Agy-Relay-Mcp-Call"
 
+func pickMCPAccount(id string, candidates []schedulerCandidate) (schedulerResponse, error) {
+	owner, ok := agy.MCPCallOwner(id)
+	if !ok {
+		return schedulerResponse{}, agy.NewError(agy.CodeRequestScoped, "native MCP tool call is no longer waiting", http.StatusConflict)
+	}
+	for _, c := range candidates {
+		if c.ID == owner && strings.EqualFold(c.Provider, agy.ProviderID) {
+			return schedulerResponse{Handled: true, AuthID: c.ID}, nil
+		}
+	}
+	return schedulerResponse{}, agy.OwnerUnavailable()
+}
+
 // The host's scheduler has no body. Carry the outstanding native call through
 // the interceptor so account rotation does not strand the second HTTP request.
 func nativeResultID(body []byte) string {
-	if !bytes.Contains(body, []byte(mcpCallPrefix)) {
+	if !bytes.Contains(body, []byte(agy.MCPCallPrefix)) {
 		return ""
 	}
 	var envelope struct {
@@ -55,21 +70,8 @@ func nativeResultID(body []byte) string {
 			id = parts[0].ToolUseID
 		}
 	}
-	if strings.HasPrefix(id, mcpCallPrefix) && len(id) == len(mcpCallPrefix)+32 {
+	if strings.HasPrefix(id, agy.MCPCallPrefix) && len(id) == len(agy.MCPCallPrefix)+32 {
 		return id
 	}
 	return ""
-}
-
-func pickMCPAccount(id string, candidates []schedulerCandidate) (schedulerResponse, error) {
-	owner, ok := mcpTurns.owner(id)
-	if !ok {
-		return schedulerResponse{}, pError(errorCodeRequestScoped, "native MCP tool call is no longer waiting", http.StatusConflict)
-	}
-	for _, c := range candidates {
-		if c.ID == owner && strings.EqualFold(c.Provider, providerID) {
-			return schedulerResponse{Handled: true, AuthID: c.ID}, nil
-		}
-	}
-	return schedulerResponse{}, ownerUnavailable()
 }

@@ -44,3 +44,6 @@ func (r *Registry) KillAll() {
 		KillTree(cmd)
 	}
 }
+
+// Children tracks the plugin's print, discovery, usage and login subprocesses for shutdown.
+var Children Registry

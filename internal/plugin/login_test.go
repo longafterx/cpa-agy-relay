@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/longafterx/cpa-agy-relay/internal/agy"
 )
 
 // fakeAgyLogin mimics agy's sign-in screen: pick a login method, open $BROWSER, read the code.
@@ -29,13 +31,13 @@ else
 fi
 `
 
-func setupFakeLogin(t *testing.T) (pluginConfig, string) {
+func setupFakeLogin(t *testing.T) (agy.Config, string) {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "agy")
 	if err := os.WriteFile(bin, []byte(fakeAgyLogin), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := defaultConfig()
+	cfg := agy.DefaultConfig()
 	cfg.BinaryPath = bin
 	cfg.AccountsDir = t.TempDir()
 	return cfg, t.TempDir()
@@ -44,7 +46,7 @@ func setupFakeLogin(t *testing.T) (pluginConfig, string) {
 func writeCallback(t *testing.T, authDir, state, code, errMsg string) {
 	t.Helper()
 	data, _ := json.Marshal(map[string]string{"code": code, "state": state, "error": errMsg})
-	if err := os.WriteFile(filepath.Join(authDir, ".oauth-"+providerID+"-"+state+".oauth"), data, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(authDir, ".oauth-"+agy.ProviderID+"-"+state+".oauth"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -84,13 +86,13 @@ func TestAgyLoginFlow(t *testing.T) {
 	}
 	home, _ := resp.Auth.Metadata["home"].(string)
 	wantFile := "agy-relay-new@example.com.json"
-	if resp.Auth.Provider != providerID || resp.Auth.FileName != wantFile || resp.Auth.Label != "new@example.com" {
+	if resp.Auth.Provider != agy.ProviderID || resp.Auth.FileName != wantFile || resp.Auth.Label != "new@example.com" {
 		t.Fatalf("auth = %#v", resp.Auth)
 	}
-	if filepath.Dir(home) != cfg.AccountsDir || !accountSignedIn(home) {
+	if filepath.Dir(home) != cfg.AccountsDir || !agy.SignedIn(home) {
 		t.Fatalf("account home %q is not a signed-in home under %q", home, cfg.AccountsDir)
 	}
-	if _, err := os.Stat(filepath.Join(authDir, ".oauth-"+providerID+"-"+start.State+".oauth")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(authDir, ".oauth-"+agy.ProviderID+"-"+start.State+".oauth")); !os.IsNotExist(err) {
 		t.Fatal("callback file should be consumed")
 	}
 	if resp := pollAgyLogin(start.State, authDir); resp.Status != "error" {
@@ -138,14 +140,14 @@ func TestParseAgyAuth(t *testing.T) {
 
 func TestAccountsManagementRoutes(t *testing.T) {
 	authDir := t.TempDir()
-	setAuthDir(authDir)
-	t.Cleanup(func() { setAuthDir("") })
+	agy.SetAuthDir(authDir)
+	t.Cleanup(func() { agy.SetAuthDir("") })
 	home := t.TempDir()
 	signInAccount(t, home, "a@example.com")
 	raw, _ := json.Marshal(map[string]any{"type": "agy-relay", "email": "a@example.com", "home": home})
 	_ = os.WriteFile(filepath.Join(authDir, "agy-relay-a@example.com.json"), raw, 0o600)
 	_ = os.WriteFile(filepath.Join(authDir, "codex-b.json"), []byte(`{"type":"codex"}`), 0o600)
-	stubLimits(t, fixtureLimits(t), nil)
+	setupUsage(t)
 
 	resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy-relay/accounts"})
 	var report accountsReport
@@ -197,9 +199,9 @@ func TestAccountsRouteUsesHostAuthDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	setAuthDir("")
-	t.Cleanup(func() { setAuthDir("") })
-	stubLimits(t, fixtureLimits(t), nil)
+	agy.SetAuthDir("")
+	t.Cleanup(func() { agy.SetAuthDir("") })
+	setupUsage(t)
 
 	defaultDir := filepath.Join(home, ".cli-proxy-api")
 	_ = os.MkdirAll(defaultDir, 0o700)
@@ -237,18 +239,18 @@ func TestFindLoginURLPrefersHyperlinkTarget(t *testing.T) {
 }
 
 func TestRelayRegistration(t *testing.T) {
-	cfg, err := parsePluginConfig(nil)
-	if err != nil || cfg.Mode != modeACP || !useACP(cfg, agyOptions{}) {
+	cfg, err := agy.ParseConfig(nil)
+	if err != nil || cfg.Mode != agy.ModeACP {
 		t.Fatalf("relay default mode = %q, err = %v", cfg.Mode, err)
 	}
-	override, err := parsePluginConfig([]byte("mode: print"))
-	if err != nil || override.Mode != modePrint {
+	override, err := agy.ParseConfig([]byte("mode: print"))
+	if err != nil || override.Mode != agy.ModePrint {
 		t.Fatalf("explicit print override = %q, err = %v", override.Mode, err)
 	}
 	found := false
 	for _, field := range pluginRegistration().Metadata.ConfigFields {
 		if field.Name == "mode" {
-			found = field.Default == modeACP
+			found = field.Default == agy.ModeACP
 		}
 	}
 	if !found || accountsManagementPath != "/agy-relay/accounts" || limitsManagementPath != "/agy-relay/limits" {

@@ -5,17 +5,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+
+	"github.com/longafterx/cpa-agy-relay/internal/agy"
 )
 
-const accountFilePrefix = providerID + "-"
+const accountFilePrefix = agy.ProviderID + "-"
 
 // ensureAuthFile ensures an auth file for the agy provider is present in CLIProxyAPI's
 // auth-dir so the credential and quota card are displayed in CLIProxyAPI's management UI.
 // With accounts_dir set, every signed-in account home in it gets its own auth file,
 // so CLIProxyAPI schedules the accounts like any other multi-credential provider.
-func ensureAuthFile(configYAML []byte, cfg pluginConfig) {
-	authDir := resolveAuthDir(configYAML)
+func ensureAuthFile(configYAML []byte, cfg agy.Config) {
+	authDir := agy.ResolveAuthDir(configYAML)
 	if authDir == "" {
 		return
 	}
@@ -43,8 +44,8 @@ func ensureAuthFile(configYAML []byte, cfg pluginConfig) {
 			Type string `json:"type"`
 			Home string `json:"home"`
 		}
-		if errParse := json.Unmarshal(data, &meta); errParse == nil && strings.EqualFold(meta.Type, providerID) {
-			if home, errHome := validateWorkdir(meta.Home); errHome == nil && home != "" {
+		if errParse := json.Unmarshal(data, &meta); errParse == nil && strings.EqualFold(meta.Type, agy.ProviderID) {
+			if home, errHome := agy.ValidateWorkdir(meta.Home); errHome == nil && home != "" {
 				knownHomes[home] = true
 				_ = markAuthFileIssued(home)
 			}
@@ -68,7 +69,7 @@ func syncAccountAuthFiles(authDir, accountsDir string, knownHomes map[string]boo
 			continue
 		}
 		home := filepath.Join(accountsDir, entry.Name())
-		if knownHomes[home] || authFileIssued(home) || !accountSignedIn(home) {
+		if knownHomes[home] || authFileIssued(home) || !agy.SignedIn(home) {
 			continue
 		}
 		email := emailFromHome(home)
@@ -90,7 +91,7 @@ func syncAccountAuthFiles(authDir, accountsDir string, knownHomes map[string]boo
 
 func writeAgyAuthFile(path, email, home string) bool {
 	content := map[string]any{
-		"type":     providerID,
+		"type":     agy.ProviderID,
 		"email":    email,
 		"label":    email,
 		"disabled": false,
@@ -125,7 +126,7 @@ func writeAgyAuthFile(path, email, home string) bool {
 
 // authFileIssuedMarker sits in an account home once an auth file was created for it, so an auth
 // file deleted in the panel stays deleted instead of being recreated from the signed-in home.
-const authFileIssuedMarker = "." + pluginID + "-auth-file-issued"
+const authFileIssuedMarker = "." + agy.PluginID + "-auth-file-issued"
 
 func markAuthFileIssued(home string) error {
 	marker := filepath.Join(home, authFileIssuedMarker)
@@ -140,121 +141,9 @@ func authFileIssued(home string) bool {
 	return err == nil
 }
 
-// enabledAgyHomes lists the homes of enabled, signed-in agy auth files, deduped. An empty entry is
-// the process HOME, which an auth file without a home runs against. The boolean reports whether
-// authDir could be read, so callers can distinguish zero enabled accounts from an unconfigured dir.
-func enabledAgyHomes(authDir string) ([]string, bool) {
-	if authDir == "" {
-		return nil, false
-	}
-	entries, err := os.ReadDir(authDir)
-	if err != nil {
-		return nil, false
-	}
-	var homes []string
-	seen := map[string]bool{}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(authDir, entry.Name()))
-		if err != nil {
-			continue
-		}
-		var meta struct {
-			Type     string `json:"type"`
-			Disabled bool   `json:"disabled"`
-			Home     string `json:"home"`
-		}
-		if json.Unmarshal(data, &meta) != nil || !strings.EqualFold(meta.Type, providerID) || meta.Disabled {
-			continue
-		}
-		home := ""
-		if strings.TrimSpace(meta.Home) != "" {
-			validated, err := validateWorkdir(meta.Home)
-			if err != nil || !accountSignedIn(validated) {
-				continue
-			}
-			home = validated
-		} else {
-			processHome, err := os.UserHomeDir()
-			if err != nil || !accountSignedIn(processHome) {
-				continue
-			}
-		}
-		if !seen[home] {
-			seen[home] = true
-			homes = append(homes, home)
-		}
-	}
-	return homes, true
-}
-
-func agyStateDir(home string) string {
-	return filepath.Join(home, ".gemini", "antigravity-cli")
-}
-
-// accountSignedIn reports whether agy has stored a login under home.
-func accountSignedIn(home string) bool {
-	info, err := os.Stat(filepath.Join(agyStateDir(home), "antigravity-oauth-token"))
-	return err == nil && !info.IsDir() && info.Size() > 0
-}
-
-var authDirState struct {
-	sync.RWMutex
-	dir string
-}
-
-// setAuthDir remembers where CLIProxyAPI keeps its auth files.
-func setAuthDir(dir string) {
-	authDirState.Lock()
-	authDirState.dir = dir
-	authDirState.Unlock()
-}
-
-// rememberAuthDir records the auth-dir the host reports with auth requests. It is authoritative,
-// unlike the guess made from the plugin's own config section at registration.
-func rememberAuthDir(dir string) {
-	if dir = strings.TrimSpace(dir); dir != "" {
-		setAuthDir(dir)
-	}
-}
-
-func currentAuthDir() string {
-	authDirState.RLock()
-	defer authDirState.RUnlock()
-	return authDirState.dir
-}
-
-func resolveAuthDir(configYAML []byte) string {
-	for _, line := range strings.Split(string(configYAML), "\n") {
-		line = strings.TrimSpace(stripYAMLComment(line))
-		if line == "" {
-			continue
-		}
-		idx := strings.IndexByte(line, ':')
-		if idx < 0 {
-			continue
-		}
-		key := normalizeConfigKey(strings.TrimSpace(line[:idx]))
-		if key == "auth_dir" {
-			val := unquoteYAMLScalar(strings.TrimSpace(line[idx+1:]))
-			if val != "" {
-				return expandHome(val)
-			}
-		}
-	}
-
-	// Default fallback: ~/.cli-proxy-api
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".cli-proxy-api")
-	}
-	return ""
-}
-
 // emailFromHome reads the signed-in account's email from the agy state under home.
 func emailFromHome(home string) string {
-	tokenPath := filepath.Join(agyStateDir(home), "antigravity-oauth-token")
+	tokenPath := filepath.Join(agy.StateDir(home), "antigravity-oauth-token")
 	if data, errRead := os.ReadFile(tokenPath); errRead == nil && len(data) > 0 {
 		var tokenData struct {
 			IDTokenEmail string `json:"id_token_email"`
@@ -270,7 +159,7 @@ func emailFromHome(home string) string {
 		}
 	}
 
-	settingsPath := filepath.Join(agyStateDir(home), "settings.json")
+	settingsPath := filepath.Join(agy.StateDir(home), "settings.json")
 	if data, errRead := os.ReadFile(settingsPath); errRead == nil && len(data) > 0 {
 		var settingsData struct {
 			Email string `json:"email"`
@@ -303,18 +192,4 @@ func sanitizeEmailForFilename(email string) string {
 		return "account"
 	}
 	return res
-}
-
-func expandHome(path string) string {
-	trimmed := strings.TrimSpace(path)
-	if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) || trimmed == "~" {
-		home, err := os.UserHomeDir()
-		if err == nil && home != "" {
-			if trimmed == "~" {
-				return home
-			}
-			return filepath.Join(home, trimmed[2:])
-		}
-	}
-	return trimmed
 }
