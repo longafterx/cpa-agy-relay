@@ -177,6 +177,10 @@ def main() -> int:
         assert result["metadata"]["Name"] == "AgyRelay"
         assert fields["mode"]["Default"] == "acp"
         assert fields["acp_tool_transport"]["EnumValues"] == ["prompt", "mcp"]
+        for name, field in fields.items():
+            default = field["Default"]
+            label = str(default).lower() if isinstance(default, bool) else str(default)
+            assert field["Description"].startswith(f"Defaults to {label or 'empty'}. "), name
         if fields["reasoning_effort"]["Type"] != "enum" or fields["reasoning_effort"]["EnumValues"] != ["low", "medium", "high", "xhigh", "max"] or fields["binary_path"]["Default"] != "agy":
             raise RuntimeError(f"unexpected config field metadata: {fields}")
 

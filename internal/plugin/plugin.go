@@ -416,8 +416,98 @@ func handleMethod(method string, request []byte, host HostCall) ([]byte, error) 
 	}
 }
 
-func pluginRegistration() registration {
+func pluginConfigFields() []configField {
 	defaults := agy.DefaultConfig()
+	fields := []configField{
+		{
+			Name: "binary_path", Type: "string", Default: defaults.BinaryPath,
+			Description: "Path or command name for the official Antigravity CLI.",
+		},
+		{
+			Name: "workdir", Type: "string", Default: defaults.Workdir,
+			Description: "Leave empty to run agy in CPA's working directory.",
+		},
+		{
+			Name: "print_timeout", Type: "string", Default: defaults.PrintTimeout,
+			Description: "Time limit for agy print requests. Use a Go duration such as 5m.",
+		},
+		{
+			Name: "dangerously_skip_permissions", Type: "boolean", Default: defaults.DangerouslySkipPermissions,
+			Description: "Enable to pass --dangerously-skip-permissions to agy.",
+		},
+		{
+			Name: "sandbox", Type: "boolean", Default: defaults.Sandbox,
+			Description: "Enable to pass --sandbox to agy when the installed CLI supports it.",
+		},
+		{
+			Name: "reasoning_effort", Type: "enum", Default: defaults.DefaultReasoningEffort,
+			EnumValues: []string{"low", "medium", "high", "xhigh", "max"},
+			Description: "Sets the reasoning effort for requests that omit it. " +
+				"Leave empty to use the model's default for those requests.",
+		},
+		{
+			Name: "limits_tracking", Type: "boolean", Default: defaults.LimitsTracking,
+			Description: "Track Antigravity usage limits with agy /usage.",
+		},
+		{
+			Name: "limits_refresh_interval", Type: "string", Default: defaults.LimitsRefreshInterval,
+			Description: "How long usage limits stay cached. The minimum is 10s.",
+		},
+		{
+			Name: "enforce_limits", Type: "boolean", Default: defaults.EnforceLimits,
+			Description: "Return HTTP 429 before starting agy when the model's quota group is exhausted.",
+		},
+		{
+			Name: "max_prompt_bytes", Type: "integer", Default: defaults.MaxPromptBytes,
+			Description: "Prompts larger than this byte limit use max_prompt_action. " +
+				"Set to 0 to disable both the limit and ACP prompt splitting.",
+		},
+		{
+			Name: "max_prompt_action", Type: "enum", Default: defaults.MaxPromptAction,
+			EnumValues: []string{agy.PromptActionStage, agy.PromptActionError},
+			Description: "For prompts over max_prompt_bytes, stage uses a private file in print mode, " +
+				"and error returns HTTP 413 in either mode. With a nonzero limit and agy 1.5.17 or later, " +
+				"ACP splits accepted text over 112 KiB within the same session.",
+		},
+		{
+			Name: "stream_keepalive_interval", Type: "string", Default: defaults.StreamKeepaliveInterval,
+			Description: "Send empty stream updates at this interval after agy starts a turn to keep proxies connected. " +
+				"Use 15s or longer, or 0s to disable.",
+		},
+		{
+			Name: "mode", Type: "enum", Default: defaults.Mode,
+			EnumValues: []string{agy.ModeACP, agy.ModePrint},
+			Description: "acp reuses an agy process and matching sessions. print starts a process per request. " +
+				"Requests with an explicit conversation_id use print.",
+		},
+		{
+			Name: "acp_tool_transport", Type: "enum", Default: defaults.ACPToolTransport,
+			EnumValues: []string{"prompt", "mcp"},
+			Description: "prompt includes client tool definitions in the prompt. " +
+				"mcp exposes the tools to agy through MCP and returns client results to the session.",
+		},
+		{
+			Name: "conv_debug_file", Type: "string", Default: defaults.ConvDebugFile,
+			Description: "Leave empty to disable ACP session reuse logging. " +
+				"Set a JSONL file path to log session lookups and message excerpts.",
+		},
+		{
+			Name: "accounts_dir", Type: "string", Default: defaults.AccountsDir,
+			Description: "Panel logins use ~/.agy-relay-accounts when empty. " +
+				"Set a directory to register its signed-in account homes for CPA rotation.",
+		},
+	}
+	for i, field := range fields {
+		value := fmt.Sprint(field.Default)
+		if value == "" {
+			value = "empty"
+		}
+		fields[i].Description = "Defaults to " + value + ". " + field.Description
+	}
+	return fields
+}
+
+func pluginRegistration() registration {
 	return registration{
 		SchemaVersion: schemaVersion,
 		Metadata: metadata{
@@ -425,24 +515,7 @@ func pluginRegistration() registration {
 			Version:          agy.Version,
 			Author:           "longafterx and contributors",
 			GitHubRepository: "https://github.com/longafterx/cpa-agy-relay",
-			ConfigFields: []configField{
-				{Name: "binary_path", Type: "string", Default: defaults.BinaryPath, Description: "Path or command name for the official Antigravity CLI (default: agy)."},
-				{Name: "workdir", Type: "string", Default: defaults.Workdir, Description: "Working directory used when agy executes requests."},
-				{Name: "print_timeout", Type: "string", Default: defaults.PrintTimeout, Description: "Antigravity print timeout, using Go/CLI duration syntax (default: 30m)."},
-				{Name: "dangerously_skip_permissions", Type: "boolean", Default: defaults.DangerouslySkipPermissions, Description: "Pass --dangerously-skip-permissions to agy. Disabled by default."},
-				{Name: "sandbox", Type: "boolean", Default: defaults.Sandbox, Description: "Pass --sandbox to agy when supported by the installed CLI."},
-				{Name: "reasoning_effort", Type: "enum", Default: defaults.DefaultReasoningEffort, EnumValues: []string{"low", "medium", "high", "xhigh", "max"}, Description: "Default reasoning effort for agy sessions (low, medium, high, xhigh, max). Empty uses the per-model default."},
-				{Name: "limits_tracking", Type: "boolean", Default: defaults.LimitsTracking, Description: "Track Antigravity usage limits via agy /usage (default: true)."},
-				{Name: "limits_refresh_interval", Type: "string", Default: defaults.LimitsRefreshInterval, Description: "How long cached usage limits stay fresh, as a duration (default: 1m, minimum 10s)."},
-				{Name: "enforce_limits", Type: "boolean", Default: defaults.EnforceLimits, Description: "Reject requests with HTTP 429 when the quota group of the model is exhausted, without launching agy (default: false)."},
-				{Name: "max_prompt_bytes", Type: "integer", Default: defaults.MaxPromptBytes, Description: "Apply max_prompt_action to requests larger than this many bytes, instead of letting agy truncate the prompt tail (default: 150000; 0 disables)."},
-				{Name: "max_prompt_action", Type: "enum", Default: defaults.MaxPromptAction, EnumValues: []string{agy.PromptActionStage, agy.PromptActionError}, Description: "Action when a built prompt exceeds max_prompt_bytes: stage (default, use a private file in print mode) or error (HTTP 413). With a nonzero limit, ACP divides accepted text over 112 KiB into prompts in the same session on agy 1.5.17+. A zero limit disables both behaviors."},
-				{Name: "stream_keepalive_interval", Type: "string", Default: defaults.StreamKeepaliveInterval, Description: "Emit no-op streaming keepalive deltas at this interval (default: 15s, minimum 15s, 0s disables) after agy initializes a turn, keeping proxies from dropping silent staged turns."},
-				{Name: "mode", Type: "enum", Default: defaults.Mode, EnumValues: []string{agy.ModeACP, agy.ModePrint}, Description: "ACP reuses a resident agy process and matching sessions. Print runs agy -p per request and handles explicit conversation_id turns."},
-				{Name: "acp_tool_transport", Type: "enum", Default: defaults.ACPToolTransport, EnumValues: []string{"prompt", "mcp"}, Description: "ACP client tools: prompt embeds the tools in the prompt; mcp exposes native ide-tools to agy and resumes with client results."},
-				{Name: "conv_debug_file", Type: "string", Default: defaults.ConvDebugFile, Description: "Optional JSONL log path for ACP session reuse lookup/store troubleshooting (contains message excerpts)."},
-				{Name: "accounts_dir", Type: "string", Default: defaults.AccountsDir, Description: "Directory with one agy home per account. Accounts added from the panel are created here, and every signed-in home in it gets its own CLIProxyAPI auth file. CLIProxyAPI rotates between the accounts."},
-			},
+			ConfigFields:     pluginConfigFields(),
 		},
 		Capabilities: registrationCapability{
 			Scheduler:                 true,
