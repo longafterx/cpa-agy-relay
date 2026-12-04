@@ -1,4 +1,6 @@
 BINARY := cpa-agy-relay
+PLUGIN_DIR := cmd/$(BINARY)
+RELAY_BINARY := $(PLUGIN_DIR)/bin/mcp-relay
 VERSION ?= 0.1.0-dev
 DIST ?= dist
 GOOS ?= $(shell go env GOHOSTOS)
@@ -16,14 +18,14 @@ ARCHIVE := $(DIST)/$(BINARY)_$(VERSION)_$(GOOS)_$(GOARCH).zip
 
 build: mcp-relay
 	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -tags mcp_embed -trimpath -buildmode=c-shared \
-		-ldflags="-s -w -X main.pluginVersion=$(VERSION)" -o $(LIBRARY) .
+		-ldflags="-s -w -X main.pluginVersion=$(VERSION)" -o $(LIBRARY) ./$(PLUGIN_DIR)
 
 mcp-relay:
-	mkdir -p bin
-	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath -ldflags="-s -w" -o bin/mcp-relay ./cmd/mcp-relay
+	mkdir -p $(dir $(RELAY_BINARY))
+	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath -ldflags="-s -w" -o $(RELAY_BINARY) ./cmd/mcp-relay
 
 fmt:
-	gofmt -w *.go scripts/*.go cmd/mcp-relay/*.go
+	gofmt -w cmd scripts
 
 test: mcp-relay
 	CGO_ENABLED=1 go test -tags mcp_embed -race ./...
@@ -36,4 +38,4 @@ package: build
 	GOOS= GOARCH= CGO_ENABLED=0 go run scripts/package-release.go -library $(LIBRARY) -archive $(ARCHIVE) -checksum $(ARCHIVE).sha256
 
 clean:
-	rm -rf $(BINARY).so $(BINARY).dylib $(BINARY).dll $(BINARY).h bin/mcp-relay $(DIST)
+	rm -rf $(BINARY).so $(BINARY).dylib $(BINARY).dll $(BINARY).h $(RELAY_BINARY) $(DIST)

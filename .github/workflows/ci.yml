@@ -25,7 +25,7 @@ jobs:
           cache: false
       - name: Format check
         run: |
-          unformatted="$(gofmt -l *.go scripts/*.go cmd/mcp-relay/*.go)"
+          unformatted="$(gofmt -l cmd scripts)"
           if [ -n "$unformatted" ]; then
             echo "Run 'make fmt'. Unformatted files:"
             echo "$unformatted"
