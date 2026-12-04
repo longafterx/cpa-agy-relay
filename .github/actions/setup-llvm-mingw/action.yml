@@ -1,0 +1,18 @@
+name: Set up LLVM-MinGW
+description: Install the Windows ARM64 C cross-compiler on a Linux x86_64 runner
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        version=20261202
+        asset="llvm-mingw-${version}-ucrt-ubuntu-22.04-x86_64.tar.xz"
+        sha256=a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b
+        workdir="$(mktemp -d "${RUNNER_TEMP}/llvm-mingw.XXXXXXXX")"
+        cd "$workdir"
+        curl -fsSL --retry 3 --retry-all-errors -o "$asset" \
+          "https://github.com/mstorsjo/llvm-mingw/releases/download/${version}/${asset}"
+        printf '%s  %s\n' "$sha256" "$asset" | sha256sum --check -
+        tar -xJf "$asset" --strip-components=1
+        echo "$workdir/bin" >> "$GITHUB_PATH"

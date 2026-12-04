@@ -75,6 +75,10 @@ jobs:
             goarch: amd64
             cc: x86_64-w64-mingw32-gcc
             extra_apt: gcc-mingw-w64-x86-64
+          - os: ubuntu-latest
+            goos: windows
+            goarch: arm64
+            cc: aarch64-w64-mingw32-clang
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -87,6 +91,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ${{ matrix.extra_apt }}
+      - name: Install Windows ARM64 cross-compiler
+        if: matrix.goos == 'windows' && matrix.goarch == 'arm64'
+        uses: ./.github/actions/setup-llvm-mingw
       - name: Build
         shell: bash
         run: |

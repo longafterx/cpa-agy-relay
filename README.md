@@ -13,7 +13,7 @@ AgyRelay is an independently maintained derivative of [CLIProxy Antigravity](htt
 - CLIProxyAPI v8 with dynamic-library plugin support (tested against v8.0.72)
 - The official Antigravity CLI installed and available as `agy` (or `agy.exe` on Windows), or configured via `binary_path`
 - An authenticated Antigravity CLI session (`agy` should work normally before using the plugin)
-- Go 1.23 or later, Make and a C compiler for source builds. Release targets include Linux and macOS on amd64 and arm64, and Windows on amd64.
+- Go 1.23 or later, Make and a C compiler for source builds. Release targets include Linux, macOS and Windows on both amd64 and arm64.
 
 See [SECURITY.md](SECURITY.md) for full details on process lifecycle management, process group isolation, and execution sandboxing.
 

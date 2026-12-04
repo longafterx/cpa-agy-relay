@@ -30,9 +30,16 @@ typedef struct {
     cliproxy_plugin_shutdown_fn shutdown;
 } cliproxy_plugin_api;
 
-extern int cliproxyPluginCall(char*, uint8_t*, size_t, cliproxy_buffer*);
-extern void cliproxyPluginFree(void*, size_t);
-extern void cliproxyPluginShutdown(void);
+// Match the export attribute in cgo's generated Windows declarations.
+#ifdef _WIN32
+#define CPA_CALLBACK_EXPORT __declspec(dllexport)
+#else
+#define CPA_CALLBACK_EXPORT
+#endif
+extern CPA_CALLBACK_EXPORT int cliproxyPluginCall(char*, uint8_t*, size_t, cliproxy_buffer*);
+extern CPA_CALLBACK_EXPORT void cliproxyPluginFree(void*, size_t);
+extern CPA_CALLBACK_EXPORT void cliproxyPluginShutdown(void);
+#undef CPA_CALLBACK_EXPORT
 
 static const cliproxy_host_api* stored_host;
 
