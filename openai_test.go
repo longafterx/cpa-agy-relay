@@ -25,7 +25,7 @@ func testChatPrompt(t *testing.T, payload []byte, nativeID, workdir string) (str
 
 func TestBuildPromptPreservesConversationRoles(t *testing.T) {
 	payload := []byte(`{
-      "model":"agy/default",
+      "model":"agy-relay/default",
       "messages":[
         {"role":"system","content":"Be concise."},
         {"role":"user","content":"Hello"},
@@ -46,7 +46,7 @@ func TestBuildPromptPreservesConversationRoles(t *testing.T) {
 
 func TestBuildPromptResumedConversation(t *testing.T) {
 	payload := []byte(`{
-      "model":"agy/default",
+      "model":"agy-relay/default",
       "conversation_id":"conv-abc",
       "messages":[
         {"role":"user","content":"First turn"},
@@ -78,7 +78,7 @@ func TestBuildPromptStagesBase64Image(t *testing.T) {
 
 	fakePNG := base64.StdEncoding.EncodeToString([]byte("fake-png-content-data"))
 	payload := []byte(`{
-      "model":"agy/default",
+      "model":"agy-relay/default",
       "messages":[
         {
           "role":"user",
@@ -101,7 +101,7 @@ func TestBuildPromptStagesBase64Image(t *testing.T) {
 
 func TestBuildPromptInjectsClientToolsInstruction(t *testing.T) {
 	payload := []byte(`{
-      "model":"agy/default",
+      "model":"agy-relay/default",
       "messages":[{"role":"user","content":"What is the weather?"}],
       "tools":[
         {
@@ -139,7 +139,7 @@ func TestExtractToolCalls(t *testing.T) {
 
 func TestMakeChatCompletionRejectsEmptyResponse(t *testing.T) {
 	for _, response := range []string{"", "   \n\t "} {
-		_, err := makeChatCompletion("agy/gemini-4-argon-high", nil, agyResult{
+		_, err := makeChatCompletion("agy-relay/gemini-4-argon-high", nil, agyResult{
 			Status:   "SUCCESS",
 			Response: response,
 		})
@@ -184,7 +184,7 @@ func TestMakeChatCompletionMapsToolCalls(t *testing.T) {
 }
 
 func TestMakeChatCompletionMapsUsageAndConversation(t *testing.T) {
-	raw, err := makeChatCompletion("agy/test", nil, agyResult{
+	raw, err := makeChatCompletion("agy-relay/test", nil, agyResult{
 		ConversationID: "conv-xyz-99",
 		Status:         "SUCCESS",
 		Response:       "done",
@@ -199,7 +199,7 @@ func TestMakeChatCompletionMapsUsageAndConversation(t *testing.T) {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["model"] != "agy/test" {
+	if body["model"] != "agy-relay/test" {
 		t.Fatalf("model = %#v", body["model"])
 	}
 	if body["conversation_id"] != "conv-xyz-99" {
@@ -213,14 +213,14 @@ func TestMakeChatCompletionMapsUsageAndConversation(t *testing.T) {
 }
 
 func TestMakeChatChunkIncludesConversationID(t *testing.T) {
-	raw := makeChatChunk("id", 1, "agy/test", map[string]any{"content": "hello"}, nil, nil, "conv-stream-1")
+	raw := makeChatChunk("id", 1, "agy-relay/test", map[string]any{"content": "hello"}, nil, nil, "conv-stream-1")
 	if !json.Valid(raw) || !strings.Contains(string(raw), `"conversation_id":"conv-stream-1"`) {
 		t.Fatalf("expected conversation_id in JSON chunk: %s", raw)
 	}
 }
 
 func TestMakeChatUsageChunkHasEmptyChoices(t *testing.T) {
-	raw := makeChatChunk("id", 1, "agy/test", map[string]any{}, nil, map[string]any{"total_tokens": 1}, "")
+	raw := makeChatChunk("id", 1, "agy-relay/test", map[string]any{}, nil, map[string]any{"total_tokens": 1}, "")
 	if !json.Valid(raw) || !strings.Contains(string(raw), `"choices":[]`) {
 		t.Fatalf("unexpected usage chunk: %s", raw)
 	}
@@ -228,7 +228,7 @@ func TestMakeChatUsageChunkHasEmptyChoices(t *testing.T) {
 
 func TestBuildPromptPutsToolInstructionBeforeMessages(t *testing.T) {
 	payload := []byte(`{
-      "model":"agy/default",
+      "model":"agy-relay/default",
       "messages":[{"role":"user","content":"Hello"}],
       "tools":[{"type":"function","function":{"name":"bash","description":"Run commands"}}]
     }`)
@@ -325,8 +325,8 @@ func TestNormalizeArgumentsCompactsPrettyJSON(t *testing.T) {
 }
 
 func TestStreamWantsUsage(t *testing.T) {
-	noInclude := []byte(`{"model":"agy/default","messages":[{"role":"user","content":"hi"}]}`)
-	withInclude := []byte(`{"model":"agy/default","stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}`)
+	noInclude := []byte(`{"model":"agy-relay/default","messages":[{"role":"user","content":"hi"}]}`)
+	withInclude := []byte(`{"model":"agy-relay/default","stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}`)
 
 	cases := []struct {
 		name string
@@ -336,7 +336,7 @@ func TestStreamWantsUsage(t *testing.T) {
 		{"openai path without include_usage", rpcExecutorRequest{Payload: noInclude, Metadata: map[string]any{"request_path": "/v1/chat/completions"}}, false},
 		{"openai path with include_usage", rpcExecutorRequest{Payload: withInclude, Metadata: map[string]any{"request_path": "/v1/chat/completions"}}, true},
 		{"completions path without include_usage", rpcExecutorRequest{Payload: noInclude, Metadata: map[string]any{"request_path": "/v1/completions"}}, false},
-		{"gemini path even with SourceFormat openai", rpcExecutorRequest{Payload: noInclude, SourceFormat: "openai", Metadata: map[string]any{"request_path": "/v1beta/models/agy/default:streamGenerateContent"}}, true},
+		{"gemini path even with SourceFormat openai", rpcExecutorRequest{Payload: noInclude, SourceFormat: "openai", Metadata: map[string]any{"request_path": "/v1beta/models/agy-relay/default:streamGenerateContent"}}, true},
 		{"claude path without include_usage", rpcExecutorRequest{Payload: noInclude, SourceFormat: "openai", Metadata: map[string]any{"request_path": "/v1/messages"}}, true},
 		{"responses path without include_usage", rpcExecutorRequest{Payload: noInclude, SourceFormat: "openai", Metadata: map[string]any{"request_path": "/v1/responses"}}, true},
 		{"non-openai source format without path", rpcExecutorRequest{Payload: noInclude, SourceFormat: "gemini"}, true},
@@ -355,7 +355,7 @@ func TestDeclaredToolNames(t *testing.T) {
 	if len(got) != 2 || got[0] != "bash" || got[1] != "subagent" {
 		t.Fatalf("declaredToolNames = %v", got)
 	}
-	if names := declaredToolNames([]byte(`{"model":"agy/default"}`)); len(names) != 0 {
+	if names := declaredToolNames([]byte(`{"model":"agy-relay/default"}`)); len(names) != 0 {
 		t.Fatalf("expected no names, got %v", names)
 	}
 }
@@ -488,7 +488,7 @@ func TestResolveToolNameSkipsAmbiguousNamespace(t *testing.T) {
 }
 
 func TestNormalizeToolCallsRewritesAlias(t *testing.T) {
-	raw, err := makeChatCompletion("agy/test", []string{"read", "subagent"}, agyResult{
+	raw, err := makeChatCompletion("agy-relay/test", []string{"read", "subagent"}, agyResult{
 		Status:   "SUCCESS",
 		Response: "```tool_calls\n[{\"name\":\"Agent\",\"arguments\":{\"agent\":\"scout\",\"task\":\"look\"}}]\n```",
 	})
@@ -514,7 +514,7 @@ func TestNormalizeToolCallsRewritesAlias(t *testing.T) {
 }
 
 func TestToolInstructionPinsExactNames(t *testing.T) {
-	payload := []byte(`{"model":"agy/default","messages":[{"role":"user","content":"hi"}],
+	payload := []byte(`{"model":"agy-relay/default","messages":[{"role":"user","content":"hi"}],
       "tools":[{"type":"function","function":{"name":"subagent","description":"delegate"}},
                {"type":"function","function":{"name":"bash","description":"run"}}]}`)
 	prompt, err := testChatPrompt(t, payload, "", "")
@@ -529,8 +529,8 @@ func TestToolInstructionPinsExactNames(t *testing.T) {
 func stagedRequest(t *testing.T, promptBytes int) rpcExecutorRequest {
 	t.Helper()
 	blob := strings.Repeat("x", promptBytes)
-	payload := []byte(`{"model":"agy/default","messages":[{"role":"user","content":"` + blob + `"}]}`)
-	req := rpcExecutorRequest{Model: "agy/default", Payload: payload}
+	payload := []byte(`{"model":"agy-relay/default","messages":[{"role":"user","content":"` + blob + `"}]}`)
+	req := rpcExecutorRequest{Model: "agy-relay/default", Payload: payload}
 	return req
 }
 
@@ -636,7 +636,7 @@ func TestPrepareAgyExecutionStagesByDefaultAndRespectsZeroDisable(t *testing.T) 
 
 func TestBuildChatPromptCompactsToolsAndToolCalls(t *testing.T) {
 	payload := []byte(`{
-		"model": "agy/default",
+		"model": "agy-relay/default",
 		"messages": [
 			{"role": "user", "content": "hi"},
 			{"role": "assistant", "content": null, "tool_calls": [
@@ -720,7 +720,7 @@ func TestStagedEmptyResponseIncludesRemediationAndPromptHeaders(t *testing.T) {
 // The staged copy keeps the tool contract at the top (PR #26 ordering) and the
 // preamble permits reading exactly the one staged file.
 func TestStagedPromptKeepsContractAndReadPolicy(t *testing.T) {
-	payload := []byte(`{"model":"agy/default","messages":[{"role":"user","content":"hi"}],
+	payload := []byte(`{"model":"agy-relay/default","messages":[{"role":"user","content":"hi"}],
       "tools":[{"type":"function","function":{"name":"bash","description":"run"}}]}`)
 	req, err := decodeChatRequest(payload)
 	if err != nil {
@@ -935,11 +935,11 @@ func TestPromptForTokenCountUsesFullPromptOnManagedResumeAndHandoff(t *testing.T
 	}
 
 	blob := strings.Repeat("b", 30000)
-	payload := []byte(`{"model":"agy/default","conversation_id":"` + convID + `","messages":[{"role":"user","content":"earlier"},{"role":"assistant","content":"ok"},{"role":"user","content":"` + blob + `"}]}`)
+	payload := []byte(`{"model":"agy-relay/default","conversation_id":"` + convID + `","messages":[{"role":"user","content":"earlier"},{"role":"assistant","content":"ok"},{"role":"user","content":"` + blob + `"}]}`)
 
 	// 1. Managed resume on the owning account.
 	resumeReq := rpcExecutorRequest{
-		Model:        "agy/default",
+		Model:        "agy-relay/default",
 		AuthID:       "auth-1",
 		AuthMetadata: map[string]any{"home": origDir},
 		Payload:      payload,
@@ -962,9 +962,9 @@ func TestPromptForTokenCountUsesFullPromptOnManagedResumeAndHandoff(t *testing.T
 
 	// 1b. Managed resume where the large message precedes the last assistant reply and
 	// the new follow-up is short: count_tokens must still reflect the full history.
-	earlyPayload := []byte(`{"model":"agy/default","conversation_id":"` + convID + `","messages":[{"role":"user","content":"` + blob + `"},{"role":"assistant","content":"ok"},{"role":"user","content":"next"}]}`)
+	earlyPayload := []byte(`{"model":"agy-relay/default","conversation_id":"` + convID + `","messages":[{"role":"user","content":"` + blob + `"},{"role":"assistant","content":"ok"},{"role":"user","content":"next"}]}`)
 	earlyResumeReq := rpcExecutorRequest{
-		Model:        "agy/default",
+		Model:        "agy-relay/default",
 		AuthID:       "auth-1",
 		AuthMetadata: map[string]any{"home": origDir},
 		Payload:      earlyPayload,
@@ -1011,7 +1011,7 @@ func TestPromptForTokenCountUsesFullPromptOnManagedResumeAndHandoff(t *testing.T
 	headers := http.Header{}
 	headers.Set(handoffHeader, "true")
 	handoffReq := rpcExecutorRequest{
-		Model:        "agy/default",
+		Model:        "agy-relay/default",
 		AuthID:       "auth-2",
 		AuthMetadata: map[string]any{"home": handoffHome},
 		Headers:      headers,
@@ -1036,7 +1036,7 @@ func TestPromptForTokenCountUsesFullPromptOnManagedResumeAndHandoff(t *testing.T
 func TestChatStreamKeepaliveAndStopOrdering(t *testing.T) {
 	req := rpcExecutorRequest{
 		StreamID: "stream-keepalive",
-		Model:    "agy/default",
+		Model:    "agy-relay/default",
 	}
 	out := newChatStream(req, "")
 
@@ -1131,7 +1131,7 @@ func TestExecuteStreamKillsSilentAgyOnKeepaliveError(t *testing.T) {
 		opts:   agyOptions{OutputFormat: "stream-json"},
 		prompt: "hi",
 	}
-	req := rpcExecutorRequest{StreamID: "s-keepalive-err", Model: "agy/default"}
+	req := rpcExecutorRequest{StreamID: "s-keepalive-err", Model: "agy-relay/default"}
 
 	done := make(chan struct{})
 	go func() {

@@ -13,12 +13,12 @@ const (
 	schemaVersion = 6
 )
 
-// Test builds can select an independent plugin ID, provider prefix and display name with -ldflags -X.
-var (
-	pluginVersion     = "0.7.1"
-	pluginID          = "cliproxy-antigravity"
-	providerID        = "agy"
-	pluginDisplayName = "CLIProxy Antigravity"
+var pluginVersion = "0.1.0-dev"
+
+const (
+	pluginID          = "cpa-agy-relay"
+	providerID        = "agy-relay"
+	pluginDisplayName = "AgyRelay"
 )
 
 const (
@@ -424,7 +424,7 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 	case methodExecutorHTTPRequest:
 		body, _ := json.Marshal(map[string]any{
 			"error": map[string]string{
-				"message": "raw executor HTTP bridging is not supported by cliproxy-antigravity",
+				"message": "raw executor HTTP bridging is not supported by cpa-agy-relay",
 				"type":    "unsupported_operation",
 			},
 		})
@@ -447,7 +447,7 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 			}},
 			Resources: []resourceRoute{{
 				Path:        accountsResourcePath,
-				Menu:        "Antigravity accounts",
+				Menu:        "AgyRelay accounts",
 				Description: "Add, disable and remove Antigravity CLI accounts and see their usage limits.",
 			}},
 		})
@@ -463,11 +463,7 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 		return okEnvelope(identifierResponse{Identifier: providerID})
 
 	case methodQuotaDescribe:
-		providers := []string{providerID}
-		if providerID == "agy" {
-			providers = append(providers, "antigravity")
-		}
-		return okEnvelope(quotaDescribeResponse{SupportedProviders: providers, DisplayName: "Antigravity CLI"})
+		return okEnvelope(quotaDescribeResponse{SupportedProviders: []string{providerID}, DisplayName: pluginDisplayName})
 
 	case methodQuotaFetch:
 		var req quotaFetchRequest
@@ -481,7 +477,7 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 			return nil, err
 		}
 		if !cfg.LimitsTracking {
-			return nil, pError("limits_tracking_disabled", "limits tracking is disabled in the cliproxy-antigravity configuration", http.StatusServiceUnavailable)
+			return nil, pError("limits_tracking_disabled", "limits tracking is disabled in the cpa-agy-relay configuration", http.StatusServiceUnavailable)
 		}
 		limits, _, err := currentLimits(cfg)
 		if limits == nil {
@@ -556,13 +552,13 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 
 func pluginRegistration() registration {
 	defaults := defaultConfig()
-	r := registration{
+	return registration{
 		SchemaVersion: schemaVersion,
 		Metadata: metadata{
 			Name:             pluginDisplayName,
 			Version:          pluginVersion,
-			Author:           "adeebahmad01 and contributors",
-			GitHubRepository: "https://github.com/adeebahmad01/cliproxy-antigravity",
+			Author:           "longafterx and contributors",
+			GitHubRepository: "https://github.com/longafterx/cpa-agy-relay",
 			ConfigFields: []configField{
 				{Name: "binary_path", Type: "string", Default: defaults.BinaryPath, Description: "Path or command name for the official Antigravity CLI (default: agy)."},
 				{Name: "workdir", Type: "string", Default: defaults.Workdir, Description: "Working directory used when agy executes requests."},
@@ -576,7 +572,8 @@ func pluginRegistration() registration {
 				{Name: "max_prompt_bytes", Type: "integer", Default: defaults.MaxPromptBytes, Description: "Apply max_prompt_action to requests larger than this many bytes, instead of letting agy truncate the prompt tail (default: 150000; 0 disables)."},
 				{Name: "max_prompt_action", Type: "enum", Default: defaults.MaxPromptAction, EnumValues: []string{promptActionStage, promptActionError}, Description: "Action when a built prompt exceeds max_prompt_bytes: stage (default, use a private file in print mode) or error (HTTP 413). With a nonzero limit, ACP divides accepted text over 112 KiB into prompts in the same session on agy 1.5.17+. A zero limit disables both behaviors."},
 				{Name: "stream_keepalive_interval", Type: "string", Default: defaults.StreamKeepaliveInterval, Description: "Emit no-op streaming keepalive deltas at this interval (default: 15s, minimum 15s, 0s disables) after agy initializes a turn, keeping proxies from dropping silent staged turns."},
-				{Name: "mode", Type: "enum", Default: defaults.Mode, EnumValues: []string{modePrint, modeACP}, Description: "ACP reuses a resident agy process and matching sessions. Print runs agy -p per request and handles explicit conversation_id turns."},
+				{Name: "mode", Type: "enum", Default: defaults.Mode, EnumValues: []string{modeACP, modePrint}, Description: "ACP reuses a resident agy process and matching sessions. Print runs agy -p per request and handles explicit conversation_id turns."},
+				{Name: "acp_tool_transport", Type: "enum", Default: defaults.ACPToolTransport, EnumValues: []string{"prompt", "mcp"}, Description: "ACP client tools: prompt embeds the tools in the prompt; mcp exposes native ide-tools to agy and resumes with client results."},
 				{Name: "conv_debug_file", Type: "string", Default: defaults.ConvDebugFile, Description: "Optional JSONL log path for ACP session reuse lookup/store troubleshooting (contains message excerpts)."},
 				{Name: "accounts_dir", Type: "string", Default: defaults.AccountsDir, Description: "Directory with one agy home per account. Accounts added from the panel are created here, and every signed-in home in it gets its own CLIProxyAPI auth file. CLIProxyAPI rotates between the accounts."},
 			},
@@ -597,10 +594,6 @@ func pluginRegistration() registration {
 			AuthProvider:              true,
 		},
 	}
-	if providerID == "agy-seed" {
-		r.Metadata.ConfigFields = append(r.Metadata.ConfigFields, configField{Name: "acp_tool_transport", Type: "enum", Default: "prompt", EnumValues: []string{"prompt", "mcp"}, Description: "ACP client tools: prompt embeds the tools in the prompt; mcp exposes native ide-tools to agy and resumes with client results."})
-	}
-	return r
 }
 
 func okEnvelope(v any) ([]byte, error) {

@@ -156,7 +156,7 @@ func TestLimitsCacheRefresh(t *testing.T) {
 
 func TestHandleManagementLimits(t *testing.T) {
 	stubLimits(t, fixtureLimits(t), nil)
-	resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy/limits"})
+	resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy-relay/limits"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d body=%s", resp.StatusCode, resp.Body)
 	}
@@ -164,18 +164,18 @@ func TestHandleManagementLimits(t *testing.T) {
 	if err := json.Unmarshal(resp.Body, &report); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if report.Provider != "agy" || len(report.Groups) != 2 || report.FetchedAt == "" {
+	if report.Provider != "agy-relay" || len(report.Groups) != 2 || report.FetchedAt == "" {
 		t.Fatalf("unexpected report: %#v", report)
 	}
 
-	if resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy/other"}); resp.StatusCode != http.StatusNotFound {
+	if resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy-relay/other"}); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown route status = %d", resp.StatusCode)
 	}
 }
 
 func TestHandleManagementLimitsFetchError(t *testing.T) {
 	stubLimits(t, agyLimits{}, errors.New("agy not logged in"))
-	resp := handleManagement(managementRequest{Method: "GET", Path: "/agy/limits"})
+	resp := handleManagement(managementRequest{Method: "GET", Path: "/agy-relay/limits"})
 	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(resp.Body), "agy not logged in") {
 		t.Fatalf("status = %d body=%s", resp.StatusCode, resp.Body)
 	}

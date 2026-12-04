@@ -215,7 +215,7 @@ func pickConversationAccount(req schedulerRequest) (schedulerResponse, error) {
 	if !containsFold(req.Providers, providerID) && !strings.EqualFold(req.Provider, providerID) {
 		return schedulerResponse{}, nil
 	}
-	if id := req.Options.Headers.Get(mcpRoutingHeader); providerID == "agy-seed" && strings.HasPrefix(id, mcpCallPrefix) {
+	if id := req.Options.Headers.Get(mcpRoutingHeader); strings.HasPrefix(id, mcpCallPrefix) {
 		return pickMCPAccount(id, req.Candidates)
 	}
 	id := requestConversationID(conversationFields{}, req.Options.Headers, req.Options.Metadata)
@@ -260,10 +260,8 @@ func pickConversationAccount(req schedulerRequest) (schedulerResponse, error) {
 
 // The scheduler sees headers and metadata, not the JSON body.
 func conversationRoutingHeaders(body []byte) http.Header {
-	if providerID == "agy-seed" {
-		if id := nativeResultID(body); id != "" {
-			return http.Header{mcpRoutingHeader: []string{id}}
-		}
+	if id := nativeResultID(body); id != "" {
+		return http.Header{mcpRoutingHeader: []string{id}}
 	}
 	id := requestConversationID(readConversationFields(body), nil, nil)
 	if strings.HasPrefix(id, conversationPrefix) {

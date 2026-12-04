@@ -83,10 +83,7 @@ func TestAgyLoginFlow(t *testing.T) {
 		t.Fatalf("status = %#v", resp)
 	}
 	home, _ := resp.Auth.Metadata["home"].(string)
-	wantFile := "antigravity-new@example.com.json"
-	if providerID == "agy-seed" {
-		wantFile = "agy-seed-new@example.com.json"
-	}
+	wantFile := "agy-relay-new@example.com.json"
 	if resp.Auth.Provider != providerID || resp.Auth.FileName != wantFile || resp.Auth.Label != "new@example.com" {
 		t.Fatalf("auth = %#v", resp.Auth)
 	}
@@ -130,7 +127,7 @@ func TestAgyLoginGoogleError(t *testing.T) {
 }
 
 func TestParseAgyAuth(t *testing.T) {
-	resp := parseAgyAuth(authParseRequest{FileName: "antigravity-a.json", RawJSON: []byte(`{"type":"agy","email":"a@example.com","home":"/accounts/a","disabled":true}`)})
+	resp := parseAgyAuth(authParseRequest{FileName: "agy-relay-a.json", RawJSON: []byte(`{"type":"agy-relay","email":"a@example.com","home":"/accounts/a","disabled":true}`)})
 	if !resp.Handled || resp.Auth.Label != "a@example.com" || !resp.Auth.Disabled || resp.Auth.Metadata["home"] != "/accounts/a" {
 		t.Fatalf("parse = %#v", resp)
 	}
@@ -145,12 +142,12 @@ func TestAccountsManagementRoutes(t *testing.T) {
 	t.Cleanup(func() { setAuthDir("") })
 	home := t.TempDir()
 	signInAccount(t, home, "a@example.com")
-	raw, _ := json.Marshal(map[string]any{"type": "agy", "email": "a@example.com", "home": home})
-	_ = os.WriteFile(filepath.Join(authDir, "antigravity-a@example.com.json"), raw, 0o600)
+	raw, _ := json.Marshal(map[string]any{"type": "agy-relay", "email": "a@example.com", "home": home})
+	_ = os.WriteFile(filepath.Join(authDir, "agy-relay-a@example.com.json"), raw, 0o600)
 	_ = os.WriteFile(filepath.Join(authDir, "codex-b.json"), []byte(`{"type":"codex"}`), 0o600)
 	stubLimits(t, fixtureLimits(t), nil)
 
-	resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy/accounts"})
+	resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy-relay/accounts"})
 	var report accountsReport
 	if err := json.Unmarshal(resp.Body, &report); err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d err=%v body=%s", resp.StatusCode, err, resp.Body)
@@ -162,7 +159,7 @@ func TestAccountsManagementRoutes(t *testing.T) {
 		t.Fatal("account details must not be stored by HTTP caches")
 	}
 
-	page := handleManagement(managementRequest{Method: "GET", Path: "/v0/resource/plugins/cliproxy-antigravity/accounts"})
+	page := handleManagement(managementRequest{Method: "GET", Path: "/v0/resource/plugins/cpa-agy-relay/accounts"})
 	if page.StatusCode != http.StatusOK || !strings.HasPrefix(page.Headers.Get("Content-Type"), "text/html") {
 		t.Fatalf("page status=%d headers=%v", page.StatusCode, page.Headers)
 	}
@@ -172,7 +169,7 @@ func TestAccountsManagementRoutes(t *testing.T) {
 		}
 	}
 	// Account data must never be reachable through the unauthenticated resource prefix.
-	if resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/resource/plugins/cliproxy-antigravity/agy/accounts"}); resp.StatusCode != http.StatusNotFound {
+	if resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/resource/plugins/cpa-agy-relay/agy-relay/accounts"}); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("resource prefix leaked account data: status %d", resp.StatusCode)
 	}
 }
@@ -186,7 +183,7 @@ func TestRegistrationAdvertisesAuthProvider(t *testing.T) {
 
 func accountsFromRoute(t *testing.T) []accountReport {
 	t.Helper()
-	resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy/accounts"})
+	resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy-relay/accounts"})
 	var report accountsReport
 	if err := json.Unmarshal(resp.Body, &report); err != nil {
 		t.Fatalf("decode accounts: %v (%s)", err, resp.Body)
@@ -206,7 +203,7 @@ func TestAccountsRouteUsesHostAuthDir(t *testing.T) {
 
 	defaultDir := filepath.Join(home, ".cli-proxy-api")
 	_ = os.MkdirAll(defaultDir, 0o700)
-	_ = os.WriteFile(filepath.Join(defaultDir, "antigravity-a.json"), []byte(`{"type":"agy","email":"a@example.com"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(defaultDir, "agy-relay-a.json"), []byte(`{"type":"agy-relay","email":"a@example.com"}`), 0o600)
 	reg, _ := json.Marshal(lifecycleRequest{ConfigYAML: []byte("enabled: true\n"), SchemaVersion: schemaVersion})
 	if _, err := handleMethod(methodPluginRegister, reg); err != nil {
 		t.Fatal(err)
@@ -216,8 +213,8 @@ func TestAccountsRouteUsesHostAuthDir(t *testing.T) {
 	}
 
 	hostDir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(hostDir, "antigravity-b.json"), []byte(`{"type":"agy","email":"b@example.com"}`), 0o600)
-	parse, _ := json.Marshal(map[string]any{"FileName": "antigravity-b.json", "RawJSON": []byte(`{"type":"agy"}`), "Host": map[string]any{"AuthDir": hostDir}})
+	_ = os.WriteFile(filepath.Join(hostDir, "agy-relay-b.json"), []byte(`{"type":"agy-relay","email":"b@example.com"}`), 0o600)
+	parse, _ := json.Marshal(map[string]any{"FileName": "agy-relay-b.json", "RawJSON": []byte(`{"type":"agy-relay"}`), "Host": map[string]any{"AuthDir": hostDir}})
 	if _, err := handleMethod(methodAuthParse, parse); err != nil {
 		t.Fatal(err)
 	}
@@ -239,13 +236,10 @@ func TestFindLoginURLPrefersHyperlinkTarget(t *testing.T) {
 	}
 }
 
-func TestSeedBuildRegistration(t *testing.T) {
-	if providerID != "agy-seed" {
-		t.Skip("run make test-seed for the seed build")
-	}
+func TestRelayRegistration(t *testing.T) {
 	cfg, err := parsePluginConfig(nil)
 	if err != nil || cfg.Mode != modeACP || !useACP(cfg, agyOptions{}) {
-		t.Fatalf("seed default mode = %q, err = %v", cfg.Mode, err)
+		t.Fatalf("relay default mode = %q, err = %v", cfg.Mode, err)
 	}
 	override, err := parsePluginConfig([]byte("mode: print"))
 	if err != nil || override.Mode != modePrint {
@@ -257,12 +251,12 @@ func TestSeedBuildRegistration(t *testing.T) {
 			found = field.Default == modeACP
 		}
 	}
-	if !found || accountsManagementPath != "/agy-seed/accounts" || limitsManagementPath != "/agy-seed/limits" {
-		t.Fatal("wrong seed management registration")
+	if !found || accountsManagementPath != "/agy-relay/accounts" || limitsManagementPath != "/agy-relay/limits" {
+		t.Fatal("wrong relay management registration")
 	}
 	html := string(accountsPageResponse().Body)
-	if !strings.Contains(html, `const PROVIDER = "agy-seed"`) || strings.Contains(html, "__PROVIDER_JSON__") {
-		t.Fatal("seed account page is bound to the wrong OAuth provider")
+	if !strings.Contains(html, `const PROVIDER = "agy-relay"`) || strings.Contains(html, "__PROVIDER_JSON__") {
+		t.Fatal("relay account page is bound to the wrong OAuth provider")
 	}
 	dir := t.TempDir()
 	legacy := filepath.Join(dir, "antigravity-existing.json")
@@ -273,6 +267,6 @@ func TestSeedBuildRegistration(t *testing.T) {
 	files, err := os.ReadDir(dir)
 	b, readErr := os.ReadFile(legacy)
 	if err != nil || readErr != nil || len(files) != 1 || len(b) != 0 {
-		t.Fatalf("seed registration changed existing credentials: %v, %v", err, readErr)
+		t.Fatalf("relay registration changed existing credentials: %v, %v", err, readErr)
 	}
 }

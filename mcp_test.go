@@ -123,8 +123,8 @@ func fakeMCPAgent() error {
 }
 
 func TestMCPNativeRoundTrip(t *testing.T) {
-	if len(seedRelay) == 0 {
-		t.Skip("make test-seed embeds the target platform relay")
+	if len(relayBinary) == 0 {
+		t.Skip("make test embeds the target platform relay")
 	}
 	t.Setenv("CPA_TEST_MCP_AGENT", "1")
 	cfg := defaultConfig()
@@ -171,11 +171,9 @@ func TestMCPNativeRoundTrip(t *testing.T) {
 			body, _ := json.Marshal(map[string]any{"input": []any{map[string]string{"type": "function_call_output", "call_id": id, "output": "ok"}}})
 			routing := schedulerRequest{Provider: providerID, Candidates: []schedulerCandidate{{ID: "wrong", Provider: providerID}, {ID: "account", Provider: providerID}}}
 			routing.Options.Headers = conversationRoutingHeaders(body)
-			if providerID == "agy-seed" {
-				pick, e := pickConversationAccount(routing)
-				if e != nil || pick.AuthID != "account" {
-					t.Fatalf("MCP affinity: %+v, %v", pick, e)
-				}
+			pick, e := pickConversationAccount(routing)
+			if e != nil || pick.AuthID != "account" {
+				t.Fatalf("MCP affinity: %+v, %v", pick, e)
 			}
 			req.AuthID = "wrong"
 			if _, err := do(); mcpErrorStatus(err) != 409 {
@@ -209,8 +207,8 @@ func mcpErrorStatus(err error) int {
 }
 
 func TestMCPClientIsolationAndCancellation(t *testing.T) {
-	if len(seedRelay) == 0 {
-		t.Skip("make test-seed embeds the relay")
+	if len(relayBinary) == 0 {
+		t.Skip("make test embeds the relay")
 	}
 	t.Setenv("CPA_TEST_MCP_AGENT", "1")
 	cfg := defaultConfig()

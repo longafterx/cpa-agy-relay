@@ -15,6 +15,7 @@ import (
 )
 
 const fakeModelsAgy = `#!/bin/sh
+[ "$1" = "models" ] || exit 1
 echo "$HOME" >> "$AGY_CALL_LOG"
 sleep 0.2
 case "$HOME" in
@@ -89,7 +90,7 @@ func (e discoveryEnv) authFile(t *testing.T, file, content string) {
 func modelIDs(models []modelInfo) []string {
 	var ids []string
 	for _, m := range models {
-		if !strings.HasPrefix(m.ID, "agy/default") && !strings.HasPrefix(m.ID, "gemini-3.8") {
+		if m.ID != "agy-relay/default" {
 			ids = append(ids, m.ID)
 		}
 	}
@@ -101,14 +102,14 @@ func TestEnabledAgyHomes(t *testing.T) {
 	a := env.account(t, "acct-a", true)
 	b := env.account(t, "acct-b", true)
 	notSignedIn := env.account(t, "acct-out", false)
-	env.authFile(t, "a.json", `{"type":"agy","home":"`+a+`"}`)
-	env.authFile(t, "b-disabled.json", `{"type":"agy","disabled":true,"home":"`+b+`"}`)
-	env.authFile(t, "c-out.json", `{"type":"agy","disabled":false,"home":"`+notSignedIn+`"}`)
+	env.authFile(t, "a.json", `{"type":"agy-relay","home":"`+a+`"}`)
+	env.authFile(t, "b-disabled.json", `{"type":"agy-relay","disabled":true,"home":"`+b+`"}`)
+	env.authFile(t, "c-out.json", `{"type":"agy-relay","disabled":false,"home":"`+notSignedIn+`"}`)
 	env.authFile(t, "d-other.json", `{"type":"codex","home":"`+b+`"}`)
-	env.authFile(t, "e-dup.json", `{"type":"agy","home":"`+a+`"}`)
+	env.authFile(t, "e-dup.json", `{"type":"agy-relay","home":"`+a+`"}`)
 	env.authFile(t, "f-broken.json", `{not json`)
-	env.authFile(t, "g-missing.json", `{"type":"agy","home":"`+filepath.Join(env.root, "nowhere")+`"}`)
-	env.authFile(t, "h-nohome.json", `{"type":"agy"}`)
+	env.authFile(t, "g-missing.json", `{"type":"agy-relay","home":"`+filepath.Join(env.root, "nowhere")+`"}`)
+	env.authFile(t, "h-nohome.json", `{"type":"agy-relay"}`)
 
 	got, ok := enabledAgyHomes(env.authDir)
 	if want := []string{a}; !ok || !reflect.DeepEqual(got, want) {
@@ -125,7 +126,7 @@ func TestEnabledAgyHomesEmptyCases(t *testing.T) {
 		t.Fatalf("missing auth dir gave (%v, %v)", got, ok)
 	}
 	a := env.account(t, "acct-a", true)
-	env.authFile(t, "a.json", `{"type":"agy","disabled":true,"home":"`+a+`"}`)
+	env.authFile(t, "a.json", `{"type":"agy-relay","disabled":true,"home":"`+a+`"}`)
 	if got, ok := enabledAgyHomes(env.authDir); !ok || got != nil {
 		t.Fatalf("all disabled gave (%v, %v), want (nil, true)", got, ok)
 	}
@@ -133,7 +134,7 @@ func TestEnabledAgyHomesEmptyCases(t *testing.T) {
 
 func TestEnabledAgyHomesHomelessAuthUsesSignedInProcessHome(t *testing.T) {
 	env := newDiscoveryEnv(t)
-	env.authFile(t, "nohome.json", `{"type":"agy"}`)
+	env.authFile(t, "nohome.json", `{"type":"agy-relay"}`)
 	if got, ok := enabledAgyHomes(env.authDir); !ok || got != nil {
 		t.Fatalf("signed-out process home gave (%v, %v)", got, ok)
 	}
@@ -159,7 +160,7 @@ func (e discoveryEnv) discoveryCalls(t *testing.T) int {
 
 func forAuth(t *testing.T, authID, home string) ([]string, error) {
 	t.Helper()
-	request := `{"AuthID":"` + authID + `","AuthProvider":"agy","Metadata":{"home":"` + home + `"}}`
+	request := `{"AuthID":"` + authID + `","AuthProvider":"agy-relay","Metadata":{"home":"` + home + `"}}`
 	raw, err := handleMethod(methodModelForAuth, []byte(request))
 	if err != nil {
 		return nil, err
@@ -197,16 +198,16 @@ func TestModelForAuthReturnsEachAccountsOwnModels(t *testing.T) {
 	env := newDiscoveryEnv(t)
 	a := env.account(t, "acct-a", true)
 	b := env.account(t, "acct-b", true)
-	env.authFile(t, "a.json", `{"type":"agy","home":"`+a+`"}`)
-	env.authFile(t, "b.json", `{"type":"agy","home":"`+b+`"}`)
+	env.authFile(t, "a.json", `{"type":"agy-relay","home":"`+a+`"}`)
+	env.authFile(t, "b.json", `{"type":"agy-relay","home":"`+b+`"}`)
 
-	if got, want := mustForAuth(t, "a", a), []string{"agy/model-a", "agy/shared"}; !reflect.DeepEqual(got, want) {
+	if got, want := mustForAuth(t, "a", a), []string{"agy-relay/model-a", "agy-relay/shared"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("account a: %v, want %v", got, want)
 	}
-	if got, want := mustForAuth(t, "b", b), []string{"agy/model-b", "agy/shared"}; !reflect.DeepEqual(got, want) {
+	if got, want := mustForAuth(t, "b", b), []string{"agy-relay/model-b", "agy-relay/shared"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("account b: %v, want %v", got, want)
 	}
-	if got, want := mustForAuth(t, "a", a), []string{"agy/model-a", "agy/shared"}; !reflect.DeepEqual(got, want) {
+	if got, want := mustForAuth(t, "a", a), []string{"agy-relay/model-a", "agy-relay/shared"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("account a again after b: %v, want %v", got, want)
 	}
 }
@@ -215,22 +216,22 @@ func TestModelForAuthFollowsAccountSwitchOfOneAuthID(t *testing.T) {
 	env := newDiscoveryEnv(t)
 	a := env.account(t, "acct-a", true)
 	b := env.account(t, "acct-b", true)
-	env.authFile(t, "active.json", `{"type":"agy","home":"`+a+`"}`)
-	if got := mustForAuth(t, "active", a); !reflect.DeepEqual(got, []string{"agy/model-a", "agy/shared"}) {
+	env.authFile(t, "active.json", `{"type":"agy-relay","home":"`+a+`"}`)
+	if got := mustForAuth(t, "active", a); !reflect.DeepEqual(got, []string{"agy-relay/model-a", "agy-relay/shared"}) {
 		t.Fatalf("before switch: %v", got)
 	}
-	env.authFile(t, "active.json", `{"type":"agy","home":"`+b+`"}`)
-	if got := mustForAuth(t, "active", b); !reflect.DeepEqual(got, []string{"agy/model-b", "agy/shared"}) {
+	env.authFile(t, "active.json", `{"type":"agy-relay","home":"`+b+`"}`)
+	if got := mustForAuth(t, "active", b); !reflect.DeepEqual(got, []string{"agy-relay/model-b", "agy-relay/shared"}) {
 		t.Fatalf("after switch: %v", got)
 	}
 }
 
 func TestModelForAuthWithoutHomeUsesProcessHome(t *testing.T) {
 	env := newDiscoveryEnv(t)
-	env.authFile(t, "legacy.json", `{"type":"agy"}`)
-	request := `{"AuthID":"legacy","AuthProvider":"agy","Metadata":{"type":"agy"}}`
+	env.authFile(t, "legacy.json", `{"type":"agy-relay"}`)
+	request := `{"AuthID":"legacy","AuthProvider":"agy-relay","Metadata":{"type":"agy-relay"}}`
 	raw, err := handleMethod(methodModelForAuth, []byte(request))
-	if err != nil || !strings.Contains(string(raw), "agy/model-process") {
+	if err != nil || !strings.Contains(string(raw), "agy-relay/model-process") {
 		t.Fatalf("unexpected answer %s, %v", raw, err)
 	}
 }
@@ -245,7 +246,7 @@ func TestModelForAuthRejectsInvalidHome(t *testing.T) {
 func TestModelForAuthDiscoveryFailureIsRetryableAndNotCached(t *testing.T) {
 	env := newDiscoveryEnv(t)
 	flaky := env.account(t, "acct-flaky", true)
-	env.authFile(t, "flaky.json", `{"type":"agy","home":"`+flaky+`"}`)
+	env.authFile(t, "flaky.json", `{"type":"agy-relay","home":"`+flaky+`"}`)
 	previous := catalogRetryAfter
 	catalogRetryAfter = 0
 	t.Cleanup(func() { catalogRetryAfter = previous })
@@ -262,7 +263,7 @@ func TestModelForAuthDiscoveryFailureIsRetryableAndNotCached(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(flaky, "ok"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := mustForAuth(t, "flaky", flaky); !reflect.DeepEqual(got, []string{"agy/model-flaky"}) {
+	if got := mustForAuth(t, "flaky", flaky); !reflect.DeepEqual(got, []string{"agy-relay/model-flaky"}) {
 		t.Fatalf("after recovery: %v", got)
 	}
 }
@@ -270,7 +271,7 @@ func TestModelForAuthDiscoveryFailureIsRetryableAndNotCached(t *testing.T) {
 func TestFailedDiscoveryIsNotRetriedWithinTheBackoff(t *testing.T) {
 	env := newDiscoveryEnv(t)
 	flaky := env.account(t, "acct-flaky", true)
-	env.authFile(t, "flaky.json", `{"type":"agy","home":"`+flaky+`"}`)
+	env.authFile(t, "flaky.json", `{"type":"agy-relay","home":"`+flaky+`"}`)
 	for i := 0; i < 3; i++ {
 		if _, err := forAuth(t, "flaky", flaky); err == nil {
 			t.Fatal("expected failure")
@@ -284,10 +285,10 @@ func TestFailedDiscoveryIsNotRetriedWithinTheBackoff(t *testing.T) {
 func TestModelStaticAndRegisterNeverRunDiscovery(t *testing.T) {
 	env := newDiscoveryEnv(t)
 	a := env.account(t, "acct-a", true)
-	env.authFile(t, "a.json", `{"type":"agy","home":"`+a+`"}`)
+	env.authFile(t, "a.json", `{"type":"agy-relay","home":"`+a+`"}`)
 	for _, method := range []string{methodModelStatic, methodModelRegister} {
 		raw, err := handleMethod(method, nil)
-		if err != nil || !strings.Contains(string(raw), "gemini-3.8-flash") {
+		if err != nil || !strings.Contains(string(raw), "agy-relay/default") {
 			t.Fatalf("%s: %s, %v", method, raw, err)
 		}
 	}
@@ -296,14 +297,14 @@ func TestModelStaticAndRegisterNeverRunDiscovery(t *testing.T) {
 	}
 	mustForAuth(t, "a", a)
 	raw, _ := handleMethod(methodModelStatic, nil)
-	if !strings.Contains(string(raw), "agy/model-a") {
+	if !strings.Contains(string(raw), "agy-relay/model-a") {
 		t.Fatalf("static does not serve the cached catalog: %s", raw)
 	}
 }
 
 func TestCountTokensNeverRunsDiscovery(t *testing.T) {
 	env := newDiscoveryEnv(t)
-	body := []byte(`{"AuthID":"a","Model":"agy/model-a","Payload":"` + base64.StdEncoding.EncodeToString([]byte(`{"messages":[{"role":"user","content":"hi"}]}`)) + `"}`)
+	body := []byte(`{"AuthID":"a","Model":"agy-relay/model-a","Payload":"` + base64.StdEncoding.EncodeToString([]byte(`{"messages":[{"role":"user","content":"hi"}]}`)) + `"}`)
 	if _, err := handleMethod(methodExecutorCountTokens, body); err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +323,7 @@ func TestConcurrentFirstLoadsShareOneDiscovery(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if got := modelIDs(discoverModels(cfg)); !reflect.DeepEqual(got, []string{"agy/model-a", "agy/shared"}) {
+			if got := modelIDs(discoverModels(cfg)); !reflect.DeepEqual(got, []string{"agy-relay/model-a", "agy-relay/shared"}) {
 				t.Errorf("caller saw %v", got)
 			}
 		}()
@@ -364,17 +365,17 @@ func TestRequestTimeHomeDoesNotFlipAccountCatalogs(t *testing.T) {
 	env := newDiscoveryEnv(t)
 	a := env.account(t, "acct-a", true)
 	b := env.account(t, "acct-b", true)
-	env.authFile(t, "a.json", `{"type":"agy","home":"`+a+`"}`)
-	env.authFile(t, "b.json", `{"type":"agy","home":"`+b+`"}`)
+	env.authFile(t, "a.json", `{"type":"agy-relay","home":"`+a+`"}`)
+	env.authFile(t, "b.json", `{"type":"agy-relay","home":"`+b+`"}`)
 	mustForAuth(t, "a", a)
 	mustForAuth(t, "b", b)
 
 	requestCfg := env.cfg
 	requestCfg.AccountHome = b
-	if native := resolveNativeModel("agy/model-b", requestCfg); native != "model-b" {
+	if native := resolveNativeModel("agy-relay/model-b", requestCfg); native != "model-b" {
 		t.Fatalf("resolveNativeModel = %q", native)
 	}
-	if got := mustForAuth(t, "a", a); !reflect.DeepEqual(got, []string{"agy/model-a", "agy/shared"}) {
+	if got := mustForAuth(t, "a", a); !reflect.DeepEqual(got, []string{"agy-relay/model-a", "agy-relay/shared"}) {
 		t.Fatalf("account a flipped to %v", got)
 	}
 }
@@ -383,13 +384,13 @@ func TestReconcileAccountsRetiresDisabledAndLastAccount(t *testing.T) {
 	env := newDiscoveryEnv(t)
 	a := env.account(t, "acct-a", true)
 	b := env.account(t, "acct-b", true)
-	env.authFile(t, "a.json", `{"type":"agy","home":"`+a+`"}`)
-	env.authFile(t, "b.json", `{"type":"agy","home":"`+b+`"}`)
+	env.authFile(t, "a.json", `{"type":"agy-relay","home":"`+a+`"}`)
+	env.authFile(t, "b.json", `{"type":"agy-relay","home":"`+b+`"}`)
 	mustForAuth(t, "a", a)
 	mustForAuth(t, "b", b)
 
 	// Disable b: b's catalog entry is retired while a remains.
-	env.authFile(t, "b.json", `{"type":"agy","disabled":true,"home":"`+b+`"}`)
+	env.authFile(t, "b.json", `{"type":"agy-relay","disabled":true,"home":"`+b+`"}`)
 	reconcileAccounts()
 	modelCatalog.Lock()
 	hasA, hasB := false, false
@@ -407,7 +408,7 @@ func TestReconcileAccountsRetiresDisabledAndLastAccount(t *testing.T) {
 	}
 
 	// Disable the last remaining account (a): catalog must be empty, not kept stale.
-	env.authFile(t, "a.json", `{"type":"agy","disabled":true,"home":"`+a+`"}`)
+	env.authFile(t, "a.json", `{"type":"agy-relay","disabled":true,"home":"`+a+`"}`)
 	reconcileAccounts()
 	modelCatalog.Lock()
 	remaining := len(modelCatalog.entries)
@@ -428,7 +429,7 @@ func TestRegistrationUsesPerAuthModels(t *testing.T) {
 }
 
 func TestModelRouteAnswersNotHandled(t *testing.T) {
-	raw, err := handleMethod(methodModelRoute, []byte(`{"RequestedModel":"agy/x"}`))
+	raw, err := handleMethod(methodModelRoute, []byte(`{"RequestedModel":"agy-relay/x"}`))
 	if err != nil || strings.Contains(string(raw), `"Handled":true`) {
 		t.Fatalf("unexpected route answer %s, %v", raw, err)
 	}

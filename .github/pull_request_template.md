@@ -4,9 +4,9 @@ Describe the change and the problem it solves.
 
 ## Testing
 
-- [ ] `gofmt -w *.go`
-- [ ] `go test ./...`
-- [ ] `CGO_ENABLED=1 go build -buildmode=c-shared ...`
+- [ ] `make fmt`
+- [ ] `make test`
+- [ ] `make build`
 - [ ] ABI smoke test, when ABI/executor behavior changed
 
 ## Architecture / security

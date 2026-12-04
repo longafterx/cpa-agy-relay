@@ -1,4 +1,4 @@
-// seed-mcp-relay is installed as nc in the private PATH of one agy process.
+// mcp-relay is installed as nc in the private PATH of one agy process.
 package main
 
 import (
@@ -22,8 +22,8 @@ func main() {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"decision": decision})
 		return
 	}
-	address := os.Getenv("CPA_SEED_MCP_ADDR")
-	key := os.Getenv("CPA_SEED_MCP_TOKEN")
+	address := os.Getenv("CPA_AGY_RELAY_MCP_ADDR")
+	key := os.Getenv("CPA_AGY_RELAY_MCP_TOKEN")
 	if key == "" || !strings.HasPrefix(address, "127.0.0.1:") {
 		os.Exit(1)
 	}

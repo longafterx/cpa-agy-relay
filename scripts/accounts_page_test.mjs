@@ -4,7 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../accounts_page.html', import.meta.url), 'utf8');
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const script = html.replace('__PROVIDER_JSON__', '"agy-relay"').match(/<script>([\s\S]*?)<\/script>/)[1];
 const origin = 'http://localhost:8317';
 const host = new URL(origin).host;
 const userAgent = 'test-browser';
@@ -44,7 +44,7 @@ async function accountsPageRequests(login) {
 for (const version of [1, 2]) {
   test(`reuses a same-origin CPAMC v${version} remembered login`, async () => {
     assert.deepEqual(await accountsPageRequests(rememberedLogin(version, origin)), [
-      { url: '/v0/management/agy/accounts', authorization: `Bearer ${managementKey}` },
+      { url: '/v0/management/agy-relay/accounts', authorization: `Bearer ${managementKey}` },
     ]);
   });
 }
@@ -107,8 +107,8 @@ test('shows and copies the raw sign-in URL and clears it on cancel', async () =>
     },
     localStorage: { getItem: (key) => (key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null) },
     fetch: async (url) => {
-      if (url === '/v0/management/agy/accounts') return { ok: true, json: async () => ({ accounts: [] }) };
-      if (url === '/v8/management/oauth/auth-url?provider=agy') {
+      if (url === '/v0/management/agy-relay/accounts') return { ok: true, json: async () => ({ accounts: [] }) };
+      if (url === '/v8/management/oauth/auth-url?provider=agy-relay') {
         return { ok: true, json: async () => ({ url: signInUrl, state: 'st-1' }) };
       }
       if (url.startsWith('/v8/management/oauth/session?state=')) return { ok: true, json: async () => ({ ok: true }) };
@@ -197,8 +197,8 @@ test('ignores stale copy completion after cancel and restart', async () => {
     },
     localStorage: { getItem: (key) => (key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null) },
     fetch: async (url) => {
-      if (url === '/v0/management/agy/accounts') return { ok: true, json: async () => ({ accounts: [] }) };
-      if (url === '/v8/management/oauth/auth-url?provider=agy') {
+      if (url === '/v0/management/agy-relay/accounts') return { ok: true, json: async () => ({ accounts: [] }) };
+      if (url === '/v8/management/oauth/auth-url?provider=agy-relay') {
         const nextUrl = urls[loginCall];
         loginCall += 1;
         return { ok: true, json: async () => ({ url: nextUrl, state: `st-${loginCall}` }) };

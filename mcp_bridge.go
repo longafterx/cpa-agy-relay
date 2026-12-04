@@ -21,8 +21,8 @@ import (
 	"time"
 )
 
-var seedRelay []byte // embedded by make build-seed
-const mcpCallPrefix = "call_seedmcp_"
+var relayBinary []byte // embedded by make build
+const mcpCallPrefix = "call_agyrelay_"
 
 func mcpSecret(n int) string {
 	b := make([]byte, n)
@@ -50,10 +50,10 @@ type mcpBridge struct {
 }
 
 func newMCPBridge(ctx context.Context, abort context.CancelFunc, catalog mcpCatalog) (*mcpBridge, error) {
-	if len(seedRelay) == 0 {
-		return nil, errors.New("MCP relay is missing; build with make build-seed")
+	if len(relayBinary) == 0 {
+		return nil, errors.New("MCP relay is missing; build with make build")
 	}
-	dir, err := os.MkdirTemp("", "cpa-seed-mcp-*")
+	dir, err := os.MkdirTemp("", "cpa-agy-relay-mcp-*")
 	if err != nil {
 		return nil, err
 	}
@@ -62,13 +62,13 @@ func newMCPBridge(ctx context.Context, abort context.CancelFunc, catalog mcpCata
 		name = "nc.exe"
 	}
 	exe := filepath.Join(dir, name)
-	err = os.WriteFile(exe, seedRelay, 0700)
+	err = os.WriteFile(exe, relayBinary, 0700)
 	if err == nil {
 		err = os.Mkdir(filepath.Join(dir, ".agents"), 0700)
 	}
 	if err == nil {
 		// The hook inherits our private PATH. No user-controlled paths or arguments enter the shell.
-		data := []byte(`{"seed-client-tools":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"nc gate","timeout":10}]}]}}`)
+		data := []byte(`{"relay-client-tools":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"nc gate","timeout":10}]}]}}`)
 		err = os.WriteFile(filepath.Join(dir, ".agents", "hooks.json"), data, 0600)
 	}
 	if err == nil {
@@ -95,7 +95,7 @@ func (b *mcpBridge) configure(cmd *exec.Cmd) {
 	cmd.Dir = b.dir
 	cmd.Args = append(cmd.Args, "--ide-mcp-port", fmt.Sprint(b.listener.Addr().(*net.TCPAddr).Port), "--include-default-customizations=false")
 	cmd.Env = append(cmd.Environ(), "PATH="+b.dir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"CPA_SEED_MCP_ADDR="+b.listener.Addr().String(), "CPA_SEED_MCP_TOKEN="+b.token)
+		"CPA_AGY_RELAY_MCP_ADDR="+b.listener.Addr().String(), "CPA_AGY_RELAY_MCP_TOKEN="+b.token)
 }
 
 func (b *mcpBridge) serve() {
@@ -198,7 +198,7 @@ func (b *mcpBridge) serveConn(conn net.Conn) {
 			}
 			reply(msg.ID, map[string]any{
 				"protocolVersion": v,
-				"serverInfo":      map[string]string{"name": "cliproxy-antigravity-seed", "version": pluginVersion},
+				"serverInfo":      map[string]string{"name": pluginID, "version": pluginVersion},
 				"capabilities":    map[string]any{"tools": struct{}{}},
 			}, 0, "")
 		case "ping":

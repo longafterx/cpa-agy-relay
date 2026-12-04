@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Antigravity accounts</title>
+<title>AgyRelay accounts</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -68,7 +68,7 @@
 </style>
 </head>
 <body>
-<h1>Antigravity accounts</h1>
+<h1>AgyRelay accounts</h1>
 <p class="lead">Manage the accounts CLIProxyAPI uses to run Antigravity requests and check each account’s usage limits.</p>
 
 <main>
@@ -131,12 +131,8 @@
   const AUTH_STORE = 'cli-proxy-auth';
   const ENC_PREFIX = 'enc::v2::';
   const LEGACY_ENC_PREFIX = 'enc::v1::';
-  const PRIVACY_STORE = 'agy-accounts-hide-email';
+  const PRIVACY_STORE = 'agy-relay-accounts-hide-email';
   const $ = (id) => document.getElementById(id);
-  // The legacy panel bridge routes its account operations to the agy provider.
-  const parentOrigin = PROVIDER === 'agy' && window.parent !== window
-    ? new URLSearchParams(location.hash.slice(1)).get('agy-panel')
-    : null;
   let login = null;
   let copyTimer = null;
   let report = null;
@@ -189,30 +185,6 @@
     return error;
   }
 
-  // Send one request over a private reply port. The panel uses its own existing
-  // management connection; neither the page nor the port receives its key.
-  function panelRequest(action, params) {
-    return new Promise((resolve, reject) => {
-      const channel = new MessageChannel();
-      const finish = (callback, value) => {
-        clearTimeout(timeout);
-        channel.port1.close();
-        callback(value);
-      };
-      const timeout = setTimeout(() => finish(reject, new Error('The management panel did not respond.')), 60_000);
-      channel.port1.onmessage = ({ data }) => {
-        if (data.ok) finish(resolve, data.data);
-        else finish(reject, requestError(data.status, data.error));
-      };
-      try {
-        window.parent.postMessage({ protocol: 'agy-accounts/v1', action, ...params }, parentOrigin, [channel.port2]);
-      } catch (error) {
-        channel.port2.close();
-        finish(reject, error);
-      }
-    });
-  }
-
   async function directRequest(method, path, body) {
     const key = panelKey();
     if (!key) throw requestError(401);
@@ -229,8 +201,6 @@
   }
 
   function request(action, params = {}) {
-    if (parentOrigin) return panelRequest(action, params);
-    // Legacy panel fallback. Account mutations still use the host's protected APIs.
     switch (action) {
       case 'list':
         return directRequest('GET', '/v0/management/' + PROVIDER + '/accounts' + (params.refresh ? '?refresh=1' : ''));
@@ -564,8 +534,7 @@
     endLogin();
     await cancelSession(state);
   });
-  try { sessionStorage.removeItem('agy-accounts-key'); } catch (_) {}
-  if (parentOrigin || panelKey()) void load(false);
+  if (panelKey()) void load(false);
   else disconnect();
 })();
 </script>

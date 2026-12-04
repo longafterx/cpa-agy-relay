@@ -109,8 +109,8 @@ func TestConfigModeParsingAndDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Mode != modePrint {
-		t.Fatalf("default Mode = %q, want %q", cfg.Mode, modePrint)
+	if cfg.Mode != modeACP {
+		t.Fatalf("default Mode = %q, want %q", cfg.Mode, modeACP)
 	}
 	cfg, err = parsePluginConfig([]byte("mode: acp\nconv_debug_file: ~/conv.jsonl\n"))
 	if err != nil {
@@ -152,9 +152,9 @@ func TestACPResidentExecutionAndSessionReuse(t *testing.T) {
 
 	// Turn 1: starts one resident agy acp (shared by discovery + execution) and opens sess-1.
 	req1 := rpcExecutorRequest{
-		Model:        "agy/gemini-4-hydrogen:xhigh",
+		Model:        "agy-relay/gemini-4-hydrogen:xhigh",
 		AuthMetadata: authMeta,
-		Payload:      []byte(`{"model":"agy/gemini-4-hydrogen:xhigh","messages":[{"role":"user","content":"hello"}]}`),
+		Payload:      []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[{"role":"user","content":"hello"}]}`),
 	}
 	resp1, err := executeNonStream(req1)
 	if err != nil {
@@ -179,9 +179,9 @@ func TestACPResidentExecutionAndSessionReuse(t *testing.T) {
 
 	// Turn 2: repeats turn 1's transcript -> reuses sess-2 on the same resident PID!
 	req2 := rpcExecutorRequest{
-		Model:        "agy/gemini-4-hydrogen:xhigh",
+		Model:        "agy-relay/gemini-4-hydrogen:xhigh",
 		AuthMetadata: authMeta,
-		Payload: []byte(`{"model":"agy/gemini-4-hydrogen:xhigh","messages":[
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
 			{"role":"user","content":"hello"},
 			{"role":"assistant","content":"` + content1 + `"},
 			{"role":"user","content":"follow up"}
@@ -277,8 +277,8 @@ func TestACPRetiresDisabledAndLastAccountWithoutKillingBusyTurns(t *testing.T) {
 	env := newDiscoveryEnv(t)
 	a := env.account(t, "acct-a", true)
 	b := env.account(t, "acct-b", true)
-	env.authFile(t, "a.json", `{"type":"agy","home":"`+a+`"}`)
-	env.authFile(t, "b.json", `{"type":"agy","home":"`+b+`"}`)
+	env.authFile(t, "a.json", `{"type":"agy-relay","home":"`+a+`"}`)
+	env.authFile(t, "b.json", `{"type":"agy-relay","home":"`+b+`"}`)
 	mustForAuth(t, "a", a)
 	mustForAuth(t, "b", b)
 
@@ -296,7 +296,7 @@ func TestACPRetiresDisabledAndLastAccountWithoutKillingBusyTurns(t *testing.T) {
 		acpPool.Unlock()
 	})
 
-	env.authFile(t, "b.json", `{"type":"agy","disabled":true,"home":"`+b+`"}`)
+	env.authFile(t, "b.json", `{"type":"agy-relay","disabled":true,"home":"`+b+`"}`)
 	reconcileAccounts()
 
 	time.Sleep(150 * time.Millisecond)
@@ -316,7 +316,7 @@ func TestACPRetiresDisabledAndLastAccountWithoutKillingBusyTurns(t *testing.T) {
 	}
 
 	// Disable the last remaining account: residentA must also be retired.
-	env.authFile(t, "a.json", `{"type":"agy","disabled":true,"home":"`+a+`"}`)
+	env.authFile(t, "a.json", `{"type":"agy-relay","disabled":true,"home":"`+a+`"}`)
 	reconcileAccounts()
 	deadline = time.Now().Add(3 * time.Second)
 	for residentA.alive() && time.Now().Before(deadline) {
@@ -540,7 +540,7 @@ func TestACPPlanSessionReuseSkipsHistoricalAttachmentFetch(t *testing.T) {
 	cfg := currentConfig()
 	opts := agyOptions{NativeModel: "gemini-4-hydrogen", ReasoningEffort: "xhigh"}
 
-	turn1Payload := []byte(`{"model":"agy/gemini-4-hydrogen:xhigh","messages":[
+	turn1Payload := []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
 		{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"https://expired.example.com/gone.png"}}]}
 	]}`)
 	chat1, err := decodeChatRequest(turn1Payload)
@@ -562,8 +562,8 @@ func TestACPPlanSessionReuseSkipsHistoricalAttachmentFetch(t *testing.T) {
 	t.Cleanup(func() { remoteFetchClientOverride = prev })
 
 	turn2Req := rpcExecutorRequest{
-		Model: "agy/gemini-4-hydrogen:xhigh",
-		Payload: []byte(`{"model":"agy/gemini-4-hydrogen:xhigh","messages":[
+		Model: "agy-relay/gemini-4-hydrogen:xhigh",
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
 			{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"https://expired.example.com/gone.png"}}]},
 			{"role":"assistant","content":"saw it"},
 			{"role":"user","content":"follow up"}
@@ -606,7 +606,7 @@ func TestACPFollowUpMediaFailureKeepsRetainedSessionAndWorkdirScope(t *testing.T
 		t.Fatal("expected convScope to isolate conversations across different workdirs")
 	}
 
-	turn1Payload := []byte(`{"model":"agy/gemini-4-hydrogen:xhigh","messages":[
+	turn1Payload := []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
 		{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"https://expired.example.com/gone.png"}}]}
 	]}`)
 	chat1, err := decodeChatRequest(turn1Payload)
@@ -621,8 +621,8 @@ func TestACPFollowUpMediaFailureKeepsRetainedSessionAndWorkdirScope(t *testing.T
 
 	// Under cfgB (different workdir), lookup must miss.
 	turn2DifferentWorkdir := rpcExecutorRequest{
-		Model: "agy/gemini-4-hydrogen:xhigh",
-		Payload: []byte(`{"model":"agy/gemini-4-hydrogen:xhigh","messages":[
+		Model: "agy-relay/gemini-4-hydrogen:xhigh",
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
 			{"role":"user","content":"look"},
 			{"role":"assistant","content":"saw it"},
 			{"role":"user","content":"follow up"}
@@ -657,8 +657,8 @@ func TestACPFollowUpMediaFailureKeepsRetainedSessionAndWorkdirScope(t *testing.T
 	t.Cleanup(func() { remoteFetchClientOverride = prev })
 
 	turn2Req := rpcExecutorRequest{
-		Model: "agy/gemini-4-hydrogen:xhigh",
-		Payload: []byte(`{"model":"agy/gemini-4-hydrogen:xhigh","messages":[
+		Model: "agy-relay/gemini-4-hydrogen:xhigh",
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
 			{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"https://expired.example.com/gone.png"}}]},
 			{"role":"assistant","content":"saw it"},
 			{"role":"user","content":[{"type":"text","text":"now this"},{"type":"image_url","image_url":{"url":"https://cdn.example.com/new.png"}}]}
@@ -782,8 +782,8 @@ func TestACPMaxPromptActionErrorReturns413AndRestoresSession(t *testing.T) {
 	// 1. Fresh request exceeding MaxPromptBytes rejects with 413 request_scoped.
 	blob := strings.Repeat("x", 30000)
 	fullReq := rpcExecutorRequest{
-		Model:   "agy/gemini-4-hydrogen",
-		Payload: []byte(`{"model":"agy/gemini-4-hydrogen","messages":[{"role":"user","content":"` + blob + `"}]}`),
+		Model:   "agy-relay/gemini-4-hydrogen",
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen","messages":[{"role":"user","content":"` + blob + `"}]}`),
 	}
 	_, err := planACP(fullReq, opts, cfg)
 	var pe *pluginError
@@ -805,8 +805,8 @@ func TestACPMaxPromptActionErrorReturns413AndRestoresSession(t *testing.T) {
 	putConv(key, &acpConv{client: client, sessionID: "sess-1"})
 
 	followReq := rpcExecutorRequest{
-		Model:   "agy/gemini-4-hydrogen",
-		Payload: []byte(`{"model":"agy/gemini-4-hydrogen","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"` + blob + `"}]}`),
+		Model:   "agy-relay/gemini-4-hydrogen",
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"` + blob + `"}]}`),
 	}
 	_, err = planACP(followReq, opts, cfg)
 	if !errors.As(err, &pe) || pe.HTTPStatus != http.StatusRequestEntityTooLarge || pe.Code != errorCodeRequestScoped {

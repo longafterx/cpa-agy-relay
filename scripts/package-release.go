@@ -61,7 +61,7 @@ func packageLibrary(libraryPath, archivePath string) ([]byte, error) {
 		return nil, fmt.Errorf("create zip header: %w", err)
 	}
 
-	// Must be the basename at the root of the archive (e.g. cliproxy-antigravity.so)
+	// Must be the basename at the root of the archive (e.g. cpa-agy-relay.so)
 	header.Name = filepath.Base(libraryPath)
 	header.Method = zip.Deflate
 	header.SetMode(0o755)

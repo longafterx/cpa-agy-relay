@@ -113,7 +113,7 @@ func TestApplyAccountEnv(t *testing.T) {
 
 func TestExecutorRequestDecodesAuthMetadata(t *testing.T) {
 	var req rpcExecutorRequest
-	if err := json.Unmarshal([]byte(`{"AuthID":"antigravity-a.json","AuthMetadata":{"type":"agy","home":"/accounts/a"}}`), &req); err != nil {
+	if err := json.Unmarshal([]byte(`{"AuthID":"agy-relay-a.json","AuthMetadata":{"type":"agy-relay","home":"/accounts/a"}}`), &req); err != nil {
 		t.Fatal(err)
 	}
 	if req.AuthMetadata["home"] != "/accounts/a" {
@@ -139,8 +139,8 @@ func TestEnsureAuthFileSyncsAccountsDir(t *testing.T) {
 	if len(files) != 2 {
 		t.Fatalf("expected 2 auth files (no default, no unsigned account), got %v", files)
 	}
-	work := files["antigravity-work@example.com.json"]
-	if work == nil || work["type"] != "agy" || work["home"] != filepath.Join(accountsDir, "work") {
+	work := files["agy-relay-work@example.com.json"]
+	if work == nil || work["type"] != "agy-relay" || work["home"] != filepath.Join(accountsDir, "work") {
 		t.Fatalf("work auth file = %#v", work)
 	}
 
@@ -151,12 +151,12 @@ func TestEnsureAuthFileSyncsAccountsDir(t *testing.T) {
 	}
 
 	// Deleting a synced auth file must not recreate it on the next sync while its home stays marked.
-	if err := os.Remove(filepath.Join(authDir, "antigravity-work@example.com.json")); err != nil {
+	if err := os.Remove(filepath.Join(authDir, "agy-relay-work@example.com.json")); err != nil {
 		t.Fatal(err)
 	}
 	ensureAuthFile(configYAML, cfg)
 	files = readAgyAuthFiles(t, authDir)
-	if len(files) != 1 || files["antigravity-work@example.com.json"] != nil {
+	if len(files) != 1 || files["agy-relay-work@example.com.json"] != nil {
 		t.Fatalf("deleted auth file was recreated: %v", files)
 	}
 	if !authFileIssued(filepath.Join(accountsDir, "work")) {
@@ -188,7 +188,7 @@ func TestSyncAccountAuthFilesSkipsWhenMarkerCannotBeWritten(t *testing.T) {
 	}
 }
 
-func TestEnsureAuthFileAccountsDirKeepsSignedInDefault(t *testing.T) {
+func TestEnsureAuthFileAccountsDirIgnoresProcessHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -204,11 +204,11 @@ func TestEnsureAuthFileAccountsDirKeepsSignedInDefault(t *testing.T) {
 	ensureAuthFile([]byte("auth-dir: "+authDir+"\n"), cfg)
 
 	files := readAgyAuthFiles(t, authDir)
-	def := files["antigravity-default@example.com.json"]
-	if def == nil || def["home"] != nil {
-		t.Fatalf("expected a default auth file without home, got %v", files)
+	def := files["agy-relay-default@example.com.json"]
+	if def != nil {
+		t.Fatalf("unexpected auth file for the process home, got %v", files)
 	}
-	if files["antigravity-work@example.com.json"] == nil {
+	if files["agy-relay-work@example.com.json"] == nil {
 		t.Fatalf("expected the work account auth file, got %v", files)
 	}
 }
@@ -250,7 +250,7 @@ func TestQuotaFetchUsesAccountHome(t *testing.T) {
 		invalidateLimits()
 	})
 
-	req, _ := json.Marshal(map[string]any{"auth_index": "abc", "metadata": map[string]any{"type": "agy", "home": home}})
+	req, _ := json.Marshal(map[string]any{"auth_index": "abc", "metadata": map[string]any{"type": "agy-relay", "home": home}})
 	if _, err := handleMethod(methodQuotaFetch, req); err != nil {
 		t.Fatal(err)
 	}

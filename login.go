@@ -458,10 +458,10 @@ func newAccountAuth(s *loginSession, authDir string) authData {
 	if email == "" {
 		email = s.name
 	}
-	fileName := accountFilePrefix() + sanitizeEmailForFilename(email) + ".json"
+	fileName := accountFilePrefix + sanitizeEmailForFilename(email) + ".json"
 	if authDir != "" {
 		if _, err := os.Stat(filepath.Join(authDir, fileName)); err == nil {
-			fileName = accountFilePrefix() + sanitizeEmailForFilename(email) + "-" + s.name + ".json"
+			fileName = accountFilePrefix + sanitizeEmailForFilename(email) + "-" + s.name + ".json"
 		}
 	}
 	meta := map[string]any{"type": providerID, "email": email, "label": email, "home": s.home, "disabled": false}

@@ -4,6 +4,10 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+- Established AgyRelay as the independent `cpa-agy-relay` CPA plugin with the `agy-relay/` model prefix, ACP by default, segmented long prompts and an optional embedded MCP client-tool relay.
+
+The following entries are inherited from [CLIProxy Antigravity](https://github.com/adeebahmad01/cliproxy-antigravity).
+
 ## [0.7.1] - 2026-11-26
 
 ### Fixed

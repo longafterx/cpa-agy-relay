@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const mcpRoutingHeader = "X-Agy-Seed-Mcp-Call"
+const mcpRoutingHeader = "X-Agy-Relay-Mcp-Call"
 
 // The host's scheduler has no body. Carry the outstanding native call through
 // the interceptor so account rotation does not strand the second HTTP request.

@@ -198,7 +198,7 @@ func beginACPWork() error {
 	acpQuiesceState.Lock()
 	defer acpQuiesceState.Unlock()
 	if acpQuiesceState.draining {
-		return pRetryableError("plugin_quiescing", "cliproxy-antigravity plugin is shutting down", http.StatusServiceUnavailable)
+		return pRetryableError("plugin_quiescing", "cpa-agy-relay plugin is shutting down", http.StatusServiceUnavailable)
 	}
 	acpQuiesceState.inFlight++
 	return nil
@@ -261,7 +261,7 @@ func acquireACP(cfg pluginConfig) (*acpClient, error) {
 	acpPool.Lock()
 	if acpPool.retired {
 		acpPool.Unlock()
-		return nil, pRetryableError("plugin_quiescing", "cliproxy-antigravity plugin is shutting down", http.StatusServiceUnavailable)
+		return nil, pRetryableError("plugin_quiescing", "cpa-agy-relay plugin is shutting down", http.StatusServiceUnavailable)
 	}
 	if c := acpPool.clients[key]; c != nil && c.alive() {
 		acpPool.Unlock()
@@ -448,7 +448,7 @@ func startACPWithBridge(cfg pluginConfig, key string, bridge *mcpBridge) (*acpCl
 	acpPool.Lock()
 	if acpPool.retired {
 		acpPool.Unlock()
-		err := pRetryableError("plugin_quiescing", "cliproxy-antigravity plugin is shutting down", http.StatusServiceUnavailable)
+		err := pRetryableError("plugin_quiescing", "cpa-agy-relay plugin is shutting down", http.StatusServiceUnavailable)
 		c.shutdown(err)
 		return nil, err
 	}
@@ -514,7 +514,7 @@ func (c *acpClient) markDead(reason error) {
 func (c *acpClient) writeLoop() {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("cliproxy-antigravity: acp writer panic: %v", r)
+			log.Printf("cpa-agy-relay: acp writer panic: %v", r)
 		}
 	}()
 	for {
@@ -531,7 +531,7 @@ func (c *acpClient) writeLoop() {
 func (c *acpClient) readLoop(out io.Reader) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("cliproxy-antigravity: acp reader panic: %v", r)
+			log.Printf("cpa-agy-relay: acp reader panic: %v", r)
 		}
 		c.markDead(errors.New("agy acp exited"))
 		// agy spawns a language-server child in its process group; reap the whole group.
@@ -619,7 +619,7 @@ func (c *acpClient) answerAgentRequest(msg acpMessage) {
 		_ = c.writeWithTimeout(context.Background(), map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"outcome": outcome}}, acpCancelGrace)
 		return
 	}
-	_ = c.writeWithTimeout(context.Background(), map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32601, "message": "not supported by cliproxy-antigravity"}}, acpCancelGrace)
+	_ = c.writeWithTimeout(context.Background(), map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32601, "message": "not supported by cpa-agy-relay"}}, acpCancelGrace)
 }
 
 func (c *acpClient) allowOption(params json.RawMessage) string {

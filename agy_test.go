@@ -22,16 +22,16 @@ gemini-4-hydrogen-xhigh	Gemini 4 Hydrogen (XHigh)
 	if len(models) != 6 {
 		t.Fatalf("len(models) = %d, want 6: %#v", len(models), models)
 	}
-	if mapping["agy/gemini-3.6-flash-high"] != "gemini-3.6-flash-high" {
+	if mapping["agy-relay/gemini-3.6-flash-high"] != "gemini-3.6-flash-high" {
 		t.Fatalf("unexpected mapping: %#v", mapping)
 	}
-	if mapping["agy/gemini-3.6-flash"] != "gemini-3.6-flash" {
+	if mapping["agy-relay/gemini-3.6-flash"] != "gemini-3.6-flash" {
 		t.Fatalf("base model mapping missing: %#v", mapping)
 	}
-	if mapping["agy/gemini-4-hydrogen-xhigh"] != "gemini-4-hydrogen-xhigh" || mapping["agy/gemini-4-hydrogen"] != "gemini-4-hydrogen" {
+	if mapping["agy-relay/gemini-4-hydrogen-xhigh"] != "gemini-4-hydrogen-xhigh" || mapping["agy-relay/gemini-4-hydrogen"] != "gemini-4-hydrogen" {
 		t.Fatalf("gemini-4-hydrogen mapping missing: %#v", mapping)
 	}
-	if mapping["agy/claude-sonnet-4-6-thinking"] != "Claude Sonnet 4.6 (Thinking)" {
+	if mapping["agy-relay/claude-sonnet-4-6-thinking"] != "Claude Sonnet 4.6 (Thinking)" {
 		t.Fatalf("legacy label mapping missing: %#v", mapping)
 	}
 
@@ -42,17 +42,17 @@ gemini-4-hydrogen-xhigh	Gemini 4 Hydrogen (XHigh)
 			t.Fatalf("model %q has Name=%q, want %q", m.ID, m.Name, m.ID)
 		}
 	}
-	if byID["agy/gemini-3.6-flash-high"].DisplayName != "Gemini 3.6 Flash (High)" {
-		t.Fatalf("unexpected DisplayName for gemini-3.6-flash-high: %q", byID["agy/gemini-3.6-flash-high"].DisplayName)
+	if byID["agy-relay/gemini-3.6-flash-high"].DisplayName != "Gemini 3.6 Flash (High)" {
+		t.Fatalf("unexpected DisplayName for gemini-3.6-flash-high: %q", byID["agy-relay/gemini-3.6-flash-high"].DisplayName)
 	}
-	if byID["agy/gemini-3.6-flash"].DisplayName != "Gemini 3.6 Flash" {
-		t.Fatalf("unexpected DisplayName for base gemini-3.6-flash: %q", byID["agy/gemini-3.6-flash"].DisplayName)
+	if byID["agy-relay/gemini-3.6-flash"].DisplayName != "Gemini 3.6 Flash" {
+		t.Fatalf("unexpected DisplayName for base gemini-3.6-flash: %q", byID["agy-relay/gemini-3.6-flash"].DisplayName)
 	}
-	if byID["agy/gemini-4-hydrogen-xhigh"].DisplayName != "Gemini 4 Hydrogen (XHigh)" {
-		t.Fatalf("unexpected DisplayName for gemini-4-hydrogen-xhigh: %q", byID["agy/gemini-4-hydrogen-xhigh"].DisplayName)
+	if byID["agy-relay/gemini-4-hydrogen-xhigh"].DisplayName != "Gemini 4 Hydrogen (XHigh)" {
+		t.Fatalf("unexpected DisplayName for gemini-4-hydrogen-xhigh: %q", byID["agy-relay/gemini-4-hydrogen-xhigh"].DisplayName)
 	}
-	if byID["agy/gemini-4-hydrogen"].DisplayName != "Gemini 4 Hydrogen" {
-		t.Fatalf("unexpected DisplayName for base gemini-4-hydrogen: %q", byID["agy/gemini-4-hydrogen"].DisplayName)
+	if byID["agy-relay/gemini-4-hydrogen"].DisplayName != "Gemini 4 Hydrogen" {
+		t.Fatalf("unexpected DisplayName for base gemini-4-hydrogen: %q", byID["agy-relay/gemini-4-hydrogen"].DisplayName)
 	}
 
 	rawModels, _ := parseAgyModelLines(`
@@ -65,17 +65,17 @@ claude-sonnet-4-6
 	for _, m := range rawModels {
 		rawByID[m.ID] = m
 	}
-	if rawByID["agy/gemini-3.8-flash"].DisplayName != "Gemini 3.8 Flash" {
-		t.Fatalf("unexpected humanized DisplayName for raw base slug: %q", rawByID["agy/gemini-3.8-flash"].DisplayName)
+	if rawByID["agy-relay/gemini-3.8-flash"].DisplayName != "Gemini 3.8 Flash" {
+		t.Fatalf("unexpected humanized DisplayName for raw base slug: %q", rawByID["agy-relay/gemini-3.8-flash"].DisplayName)
 	}
-	if rawByID["agy/gemini-4-hydrogen"].DisplayName != "Gemini 4 Hydrogen" || rawByID["agy/gemini-4-hydrogen-max"].DisplayName != "Gemini 4 Hydrogen (Max)" {
+	if rawByID["agy-relay/gemini-4-hydrogen"].DisplayName != "Gemini 4 Hydrogen" || rawByID["agy-relay/gemini-4-hydrogen-max"].DisplayName != "Gemini 4 Hydrogen (Max)" {
 		t.Fatalf("unexpected humanized DisplayName for raw max slug: %#v", rawByID)
 	}
-	if rawByID["agy/gpt-oss-120b"].DisplayName != "GPT-OSS 120B" {
-		t.Fatalf("unexpected humanized DisplayName for raw base slug: %q", rawByID["agy/gpt-oss-120b"].DisplayName)
+	if rawByID["agy-relay/gpt-oss-120b"].DisplayName != "GPT-OSS 120B" {
+		t.Fatalf("unexpected humanized DisplayName for raw base slug: %q", rawByID["agy-relay/gpt-oss-120b"].DisplayName)
 	}
-	if rawByID["agy/claude-sonnet-4-6"].DisplayName != "Claude Sonnet 4.6" {
-		t.Fatalf("unexpected humanized DisplayName for raw claude slug: %q", rawByID["agy/claude-sonnet-4-6"].DisplayName)
+	if rawByID["agy-relay/claude-sonnet-4-6"].DisplayName != "Claude Sonnet 4.6" {
+		t.Fatalf("unexpected humanized DisplayName for raw claude slug: %q", rawByID["agy-relay/claude-sonnet-4-6"].DisplayName)
 	}
 
 	// Label-only output must keep clean baseSlug in nativeByID regardless of line or map order.
@@ -85,13 +85,13 @@ claude-sonnet-4-6
 		"* Gemini 4 Hydrogen (XHigh)\n* Gemini 4 Hydrogen\n",
 	} {
 		_, labelMapping := parseAgyModelLines(lines)
-		if got := labelMapping["agy/gemini-4-hydrogen"]; got != "gemini-4-hydrogen" {
-			t.Fatalf("parseAgyModelLines(%q) mapping[\"agy/gemini-4-hydrogen\"] = %q, want %q", lines, got, "gemini-4-hydrogen")
+		if got := labelMapping["agy-relay/gemini-4-hydrogen"]; got != "gemini-4-hydrogen" {
+			t.Fatalf("parseAgyModelLines(%q) mapping[\"agy-relay/gemini-4-hydrogen\"] = %q, want %q", lines, got, "gemini-4-hydrogen")
 		}
 		for i := 0; i < 20; i++ {
 			nativeByID := map[string]string{}
 			mergeDiscoveredNativeMap(nativeByID, labelMapping)
-			for _, key := range []string{"gemini-4-hydrogen", "agy/gemini-4-hydrogen", "antigravity/gemini-4-hydrogen"} {
+			for _, key := range []string{"gemini-4-hydrogen", "agy-relay/gemini-4-hydrogen", "antigravity/gemini-4-hydrogen"} {
 				if got := nativeByID[key]; got != "gemini-4-hydrogen" {
 					t.Fatalf("lines %q: nativeByID[%q] = %q, want %q", lines, key, got, "gemini-4-hydrogen")
 				}
@@ -247,11 +247,11 @@ func TestAgyArgsOrchestratorOmitsEffort(t *testing.T) {
 }
 
 func TestDefaultEffortSkipsOrchestrator(t *testing.T) {
-	if supportsEffort("agy/gemini-pro-orchestrator") {
-		t.Fatal("supportsEffort(agy/gemini-pro-orchestrator) = true, want false")
+	if supportsEffort("agy-relay/gemini-pro-orchestrator") {
+		t.Fatal("supportsEffort(agy-relay/gemini-pro-orchestrator) = true, want false")
 	}
-	if !supportsEffort("agy/gemini-4-neon") {
-		t.Fatal("supportsEffort(agy/gemini-4-neon) = false, want true")
+	if !supportsEffort("agy-relay/gemini-4-neon") {
+		t.Fatal("supportsEffort(agy-relay/gemini-4-neon) = false, want true")
 	}
 }
 
@@ -265,12 +265,12 @@ func TestResolveExecutionOptions(t *testing.T) {
 
 	// 1. From payload JSON
 	payload, _ := json.Marshal(map[string]any{
-		"model":            "agy/default",
+		"model":            "agy-relay/default",
 		"reasoning_effort": "medium",
 		"conversation_id":  "conv-from-payload",
 	})
 	req := rpcExecutorRequest{
-		Model:   "agy/default",
+		Model:   "agy-relay/default",
 		Payload: payload,
 	}
 	opts := resolveExecutionOptions(req, cfg)
@@ -281,9 +281,9 @@ func TestResolveExecutionOptions(t *testing.T) {
 		t.Fatalf("expected conversation 'conv-from-payload', got %q", opts.ConversationID)
 	}
 
-	// 2. From model suffix: e.g. agy/default:high
+	// 2. From model suffix: e.g. agy-relay/default:high
 	req2 := rpcExecutorRequest{
-		Model:   "agy/default:high",
+		Model:   "agy-relay/default:high",
 		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 	}
 	opts2 := resolveExecutionOptions(req2, cfg)
@@ -296,7 +296,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 	headers.Set("X-AGY-Conversation-ID", "conv-from-header")
 	headers.Set("X-AGY-Effort", "low")
 	req3 := rpcExecutorRequest{
-		Model:   "agy/default",
+		Model:   "agy-relay/default",
 		Headers: headers,
 		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 	}
@@ -323,7 +323,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 
 	// 5. Explicit model alias (gemini-3.8-flash-high) splits into base model and high effort, ignoring payload low effort
 	req5 := rpcExecutorRequest{
-		Model:   "agy/gemini-3.8-flash-high",
+		Model:   "agy-relay/gemini-3.8-flash-high",
 		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}`),
 	}
 	opts5 := resolveExecutionOptions(req5, cfg)
@@ -336,7 +336,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 
 	// 6. Colon override on model with effort suffix: gemini-3.8-flash-high:low overrides effort to low and strips -high
 	req6 := rpcExecutorRequest{
-		Model:   "agy/gemini-3.8-flash-high:low",
+		Model:   "agy-relay/gemini-3.8-flash-high:low",
 		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 	}
 	opts6 := resolveExecutionOptions(req6, cfg)
@@ -349,7 +349,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 
 	// 7. Base model gemini-3.8-flash with payload reasoning_effort
 	req7 := rpcExecutorRequest{
-		Model:   "agy/gemini-3.8-flash",
+		Model:   "agy-relay/gemini-3.8-flash",
 		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}`),
 	}
 	opts7 := resolveExecutionOptions(req7, cfg)
@@ -362,7 +362,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 
 	// 8. Base model without any effort provided falls back to model default (high)
 	req8 := rpcExecutorRequest{
-		Model:   "agy/gemini-3.8-flash",
+		Model:   "agy-relay/gemini-3.8-flash",
 		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 	}
 	opts8 := resolveExecutionOptions(req8, defaultConfig())
@@ -375,7 +375,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 
 	// 9. Claude model does not support effort and effort is cleared
 	req9 := rpcExecutorRequest{
-		Model:   "agy/claude-sonnet-4-6",
+		Model:   "agy-relay/claude-sonnet-4-6",
 		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high"}`),
 	}
 	opts9 := resolveExecutionOptions(req9, cfg)
@@ -386,9 +386,9 @@ func TestResolveExecutionOptions(t *testing.T) {
 		t.Fatalf("expected native model claude-sonnet-4-6, got %q", opts9.NativeModel)
 	}
 
-	// 10. CLIProxyAPI thinking suffix that the host passed through: agy/gemini-3.8-flash(low)
+	// 10. CLIProxyAPI thinking suffix that the host passed through: agy-relay/gemini-3.8-flash(low)
 	req10 := rpcExecutorRequest{
-		Model:   "agy/gemini-3.8-flash(low)",
+		Model:   "agy-relay/gemini-3.8-flash(low)",
 		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high"}`),
 	}
 	opts10 := resolveExecutionOptions(req10, cfg)
@@ -398,7 +398,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 
 	// 11. A numeric budget suffix is stripped from the model and falls back to other sources
 	req11 := rpcExecutorRequest{
-		Model:   "agy/gemini-3.8-flash(8192)",
+		Model:   "agy-relay/gemini-3.8-flash(8192)",
 		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"medium"}`),
 	}
 	opts11 := resolveExecutionOptions(req11, cfg)
@@ -416,7 +416,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 		{
 			name: "dash xhigh suffix",
 			req: rpcExecutorRequest{
-				Model:   "agy/gemini-4-hydrogen-xhigh",
+				Model:   "agy-relay/gemini-4-hydrogen-xhigh",
 				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
@@ -425,7 +425,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 		{
 			name: "dash extra-high alias suffix",
 			req: rpcExecutorRequest{
-				Model:   "agy/gemini-4-hydrogen-extra-high",
+				Model:   "agy-relay/gemini-4-hydrogen-extra-high",
 				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
@@ -434,7 +434,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 		{
 			name: "dash max suffix",
 			req: rpcExecutorRequest{
-				Model:   "agy/gemini-4-hydrogen-max",
+				Model:   "agy-relay/gemini-4-hydrogen-max",
 				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
@@ -443,7 +443,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 		{
 			name: "colon xhigh on default",
 			req: rpcExecutorRequest{
-				Model:   "agy/default:xhigh",
+				Model:   "agy-relay/default:xhigh",
 				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "",
@@ -452,7 +452,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 		{
 			name: "colon max overrides dash suffix",
 			req: rpcExecutorRequest{
-				Model:   "agy/gemini-4-hydrogen-xhigh:max",
+				Model:   "agy-relay/gemini-4-hydrogen-xhigh:max",
 				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
@@ -461,7 +461,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 		{
 			name: "paren xhigh suffix",
 			req: rpcExecutorRequest{
-				Model:   "agy/gemini-4-hydrogen(xhigh)",
+				Model:   "agy-relay/gemini-4-hydrogen(xhigh)",
 				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
@@ -470,7 +470,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 		{
 			name: "paren max suffix",
 			req: rpcExecutorRequest{
-				Model:   "agy/gemini-4-hydrogen(max)",
+				Model:   "agy-relay/gemini-4-hydrogen(max)",
 				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
@@ -479,7 +479,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 		{
 			name: "payload xhigh",
 			req: rpcExecutorRequest{
-				Model:   "agy/gemini-4-hydrogen",
+				Model:   "agy-relay/gemini-4-hydrogen",
 				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"xhigh"}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
@@ -491,7 +491,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 				h := http.Header{}
 				h.Set("X-AGY-Effort", "x-high")
 				return rpcExecutorRequest{
-					Model:   "agy/gemini-4-hydrogen",
+					Model:   "agy-relay/gemini-4-hydrogen",
 					Headers: h,
 					Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 				}
@@ -505,7 +505,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 				h := http.Header{}
 				h.Set("X-Reasoning-Effort", "max")
 				return rpcExecutorRequest{
-					Model:   "agy/gemini-4-hydrogen",
+					Model:   "agy-relay/gemini-4-hydrogen",
 					Headers: h,
 					Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
 				}
@@ -516,7 +516,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 		{
 			name: "claude clears max effort",
 			req: rpcExecutorRequest{
-				Model:   "agy/claude-opus-4-6-thinking",
+				Model:   "agy-relay/claude-opus-4-6-thinking",
 				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"max"}`),
 			},
 			wantModel:  "claude-opus-4-6-thinking",
@@ -629,14 +629,14 @@ func useTempModelCache(t *testing.T) {
 func TestModelCatalogCacheRoundTrip(t *testing.T) {
 	useTempModelCache(t)
 	cfg := pluginConfig{BinaryPath: "agy"}
-	models := []modelInfo{{ID: "agy/gemini-4-neon", Name: "Neon"}, {ID: "agy/default", Name: "Default"}}
-	writeModelCatalogCache(cfg, models, map[string]string{"agy/gemini-4-neon": "gemini-4-neon"})
+	models := []modelInfo{{ID: "agy-relay/gemini-4-neon", Name: "Neon"}, {ID: "agy-relay/default", Name: "Default"}}
+	writeModelCatalogCache(cfg, models, map[string]string{"agy-relay/gemini-4-neon": "gemini-4-neon"})
 
 	gotModels, gotMapping := readModelCatalogCache(cfg)
-	if len(gotModels) != 2 || gotModels[0].ID != "agy/gemini-4-neon" {
+	if len(gotModels) != 2 || gotModels[0].ID != "agy-relay/gemini-4-neon" {
 		t.Fatalf("cached models = %+v", gotModels)
 	}
-	if gotMapping["agy/gemini-4-neon"] != "gemini-4-neon" {
+	if gotMapping["agy-relay/gemini-4-neon"] != "gemini-4-neon" {
 		t.Fatalf("cached mapping = %+v", gotMapping)
 	}
 
@@ -647,20 +647,20 @@ func TestModelCatalogCacheRoundTrip(t *testing.T) {
 }
 
 func TestMergeCatalogModelsPrefersPrimary(t *testing.T) {
-	primary := []modelInfo{{ID: "agy/default", Name: "fresh"}}
-	extra := []modelInfo{{ID: "agy/default", Name: "stale"}, {ID: "agy/gemini-4-neon", Name: "cached"}}
+	primary := []modelInfo{{ID: "agy-relay/default", Name: "fresh"}}
+	extra := []modelInfo{{ID: "agy-relay/default", Name: "stale"}, {ID: "agy-relay/gemini-4-neon", Name: "cached"}}
 	merged := mergeCatalogModels(primary, extra)
 	if len(merged) != 2 || merged[0].Name != "fresh" {
 		t.Fatalf("merged = %+v", merged)
 	}
-	mapping := mergeCatalogMapping(map[string]string{"agy/default": "fresh-native"}, map[string]string{"agy/default": "stale-native", "agy/other": "y"})
-	if mapping["agy/default"] != "fresh-native" || mapping["agy/other"] != "y" {
+	mapping := mergeCatalogMapping(map[string]string{"agy-relay/default": "fresh-native"}, map[string]string{"agy-relay/default": "stale-native", "agy-relay/other": "y"})
+	if mapping["agy-relay/default"] != "fresh-native" || mapping["agy-relay/other"] != "y" {
 		t.Fatalf("mapping = %+v", mapping)
 	}
 }
 
 // A rate-limited account makes `agy models` fail; the catalog must keep the
-// discovered models, otherwise every agy/* request 400s on an unknown model.
+// discovered models, otherwise every agy-relay/* request 400s on an unknown model.
 func TestDiscoverModelsFallsBackToCachedCatalog(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the stub agy binary is a shell script")
@@ -672,16 +672,16 @@ func TestDiscoverModelsFallsBackToCachedCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := pluginConfig{BinaryPath: bin}
-	writeModelCatalogCache(cfg, []modelInfo{{ID: "agy/gemini-4-neon", Name: "Neon"}},
-		map[string]string{"agy/gemini-4-neon": "gemini-4-neon"})
+	writeModelCatalogCache(cfg, []modelInfo{{ID: "agy-relay/gemini-4-neon", Name: "Neon"}},
+		map[string]string{"agy-relay/gemini-4-neon": "gemini-4-neon"})
 
 	invalidateModels()
 	defer invalidateModels()
 	models := discoverModels(cfg)
 	for _, model := range models {
-		if model.ID == "agy/gemini-4-neon" {
-			if model.Name != "agy/gemini-4-neon" {
-				t.Fatalf("legacy cached model Name = %q, want agy/gemini-4-neon", model.Name)
+		if model.ID == "agy-relay/gemini-4-neon" {
+			if model.Name != "agy-relay/gemini-4-neon" {
+				t.Fatalf("legacy cached model Name = %q, want agy-relay/gemini-4-neon", model.Name)
 			}
 			return
 		}
@@ -701,7 +701,7 @@ func TestModelCatalogCacheSkipsDiskWithoutUserCacheDir(t *testing.T) {
 	if path, ok := modelCatalogCachePath(); ok {
 		t.Fatalf("expected no cache path without a user cache dir, got %q", path)
 	}
-	writeModelCatalogCache(pluginConfig{BinaryPath: "agy"}, []modelInfo{{ID: "agy/default"}}, nil)
+	writeModelCatalogCache(pluginConfig{BinaryPath: "agy"}, []modelInfo{{ID: "agy-relay/default"}}, nil)
 	if models, _ := readModelCatalogCache(pluginConfig{BinaryPath: "agy"}); models != nil {
 		t.Fatalf("expected no disk cache read, got %+v", models)
 	}
@@ -710,8 +710,8 @@ func TestModelCatalogCacheSkipsDiskWithoutUserCacheDir(t *testing.T) {
 func TestWriteModelCatalogCacheKeepsOldFileOnInvalidPayload(t *testing.T) {
 	useTempModelCache(t)
 	cfg := pluginConfig{BinaryPath: "agy"}
-	writeModelCatalogCache(cfg, []modelInfo{{ID: "agy/default", Name: "first"}}, nil)
-	writeModelCatalogCache(cfg, []modelInfo{{ID: "agy/default", Name: "second"}}, nil)
+	writeModelCatalogCache(cfg, []modelInfo{{ID: "agy-relay/default", Name: "first"}}, nil)
+	writeModelCatalogCache(cfg, []modelInfo{{ID: "agy-relay/default", Name: "second"}}, nil)
 	models, _ := readModelCatalogCache(cfg)
 	if len(models) != 1 || models[0].Name != "second" {
 		t.Fatalf("cache = %+v, want the replaced entry", models)

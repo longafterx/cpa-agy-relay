@@ -341,46 +341,6 @@ func standardBuiltinModels() []modelInfo {
 			SupportedGenerationMethods: []string{"chat"},
 			UserDefined:                true,
 		},
-		{
-			ID:                         "gemini-3.8-flash",
-			Object:                     "model",
-			OwnedBy:                    "google-antigravity-cli",
-			DisplayName:                "Gemini 3.8 Flash",
-			Name:                       "gemini-3.8-flash",
-			Description:                "Standard Gemini 3.8 Flash model with configurable reasoning effort.",
-			SupportedGenerationMethods: []string{"chat"},
-			UserDefined:                true,
-		},
-		{
-			ID:                         "gemini-3.8-flash-high",
-			Object:                     "model",
-			OwnedBy:                    "google-antigravity-cli",
-			DisplayName:                "Gemini 3.8 Flash (High)",
-			Name:                       "gemini-3.8-flash-high",
-			Description:                "Standard Gemini 3.8 Flash model with high thinking effort.",
-			SupportedGenerationMethods: []string{"chat"},
-			UserDefined:                true,
-		},
-		{
-			ID:                         "gemini-3.8-flash-medium",
-			Object:                     "model",
-			OwnedBy:                    "google-antigravity-cli",
-			DisplayName:                "Gemini 3.8 Flash (Medium)",
-			Name:                       "gemini-3.8-flash-medium",
-			Description:                "Standard Gemini 3.8 Flash model with medium thinking effort.",
-			SupportedGenerationMethods: []string{"chat"},
-			UserDefined:                true,
-		},
-		{
-			ID:                         "gemini-3.8-flash-low",
-			Object:                     "model",
-			OwnedBy:                    "google-antigravity-cli",
-			DisplayName:                "Gemini 3.8 Flash (Low)",
-			Name:                       "gemini-3.8-flash-low",
-			Description:                "Standard Gemini 3.8 Flash model with low thinking effort.",
-			SupportedGenerationMethods: []string{"chat"},
-			UserDefined:                true,
-		},
 	}
 }
 
@@ -391,25 +351,7 @@ func discoverModels(cfg pluginConfig) []modelInfo {
 
 func builtinCatalog() ([]modelInfo, map[string]string) {
 	models := standardBuiltinModels()
-	if providerID != "agy" {
-		// Keep bare Flash aliases with their existing providers in a shared CPA instance.
-		return models[:1], map[string]string{models[0].ID: ""}
-	}
-	nativeByID := map[string]string{
-		providerID + "/default":           "",
-		"antigravity/default":             "",
-		"default":                         "",
-		"Antigravity CLI (default model)": "",
-		"gemini-3.8-flash":                "gemini-3.8-flash",
-		"Gemini 3.8 Flash":                "gemini-3.8-flash",
-		"gemini-3.8-flash-high":           "gemini-3.8-flash-high",
-		"Gemini 3.8 Flash (High)":         "gemini-3.8-flash-high",
-		"gemini-3.8-flash-medium":         "gemini-3.8-flash-medium",
-		"Gemini 3.8 Flash (Medium)":       "gemini-3.8-flash-medium",
-		"gemini-3.8-flash-low":            "gemini-3.8-flash-low",
-		"Gemini 3.8 Flash (Low)":          "gemini-3.8-flash-low",
-	}
-	return models, nativeByID
+	return models, map[string]string{models[0].ID: ""}
 }
 
 // loadCatalog returns the catalog of cfg's account home; ok is false when discovery failed and the
@@ -1346,7 +1288,7 @@ func prepareAgyExecutionWithOptions(req rpcExecutorRequest, discover, applyPromp
 	run := agyExecution{cfg: cfg, opts: opts, prompt: prompt, fullPrompt: prompt, promptBytes: len(prompt), session: session}
 	if applyPromptLimit && cfg.MaxPromptBytes > 0 && len(prompt) > cfg.MaxPromptBytes {
 		if cfg.MaxPromptAction == promptActionError {
-			log.Printf("cliproxy-antigravity: rejecting oversized prompt (%d bytes > max_prompt_bytes=%d, messages=%d, tools=%d, model=%s)", len(prompt), cfg.MaxPromptBytes, len(chatReq.Messages), len(chatReq.Tools), opts.NativeModel)
+			log.Printf("cpa-agy-relay: rejecting oversized prompt (%d bytes > max_prompt_bytes=%d, messages=%d, tools=%d, model=%s)", len(prompt), cfg.MaxPromptBytes, len(chatReq.Messages), len(chatReq.Tools), opts.NativeModel)
 			return agyExecution{}, promptTooLargeErrorWithContext(len(prompt), cfg.MaxPromptBytes, len(chatReq.Messages), len(chatReq.Tools))
 		}
 		staged, buildErr := buildChatPromptFor(chatReq, nativeID, cfg.Workdir, true)
@@ -1357,12 +1299,12 @@ func prepareAgyExecutionWithOptions(req rpcExecutorRequest, discover, applyPromp
 		if writeErr != nil {
 			return agyExecution{}, pError("prompt_staging_failed", "failed to stage the oversized prompt: "+writeErr.Error(), http.StatusInternalServerError)
 		}
-		log.Printf("cliproxy-antigravity: staged oversized prompt (%d bytes > max_prompt_bytes=%d, messages=%d, tools=%d, model=%s)", len(staged), cfg.MaxPromptBytes, len(chatReq.Messages), len(chatReq.Tools), opts.NativeModel)
+		log.Printf("cpa-agy-relay: staged oversized prompt (%d bytes > max_prompt_bytes=%d, messages=%d, tools=%d, model=%s)", len(staged), cfg.MaxPromptBytes, len(chatReq.Messages), len(chatReq.Tools), opts.NativeModel)
 		run.prompt = fileHandoffPromptFor(path, len(staged), len(chatReq.Tools) > 0)
 		run.stagedBytes = len(staged)
 		run.cleanup = func() { removeStagedPrompt(path) }
 	} else if applyPromptLimit && cfg.MaxPromptBytes == 0 && len(prompt) >= defaultMaxPromptBytes {
-		log.Printf("cliproxy-antigravity: warning: inline prompt is %d bytes (messages=%d, tools=%d, model=%s) with max_prompt_bytes=0; agy may truncate the tail", len(prompt), len(chatReq.Messages), len(chatReq.Tools), opts.NativeModel)
+		log.Printf("cpa-agy-relay: warning: inline prompt is %d bytes (messages=%d, tools=%d, model=%s) with max_prompt_bytes=0; agy may truncate the tail", len(prompt), len(chatReq.Messages), len(chatReq.Tools), opts.NativeModel)
 	}
 	return run, nil
 }

@@ -390,7 +390,7 @@ func handleManagement(req managementRequest) managementResponse {
 	// Resource pages are served without management auth: only the static page lives there.
 	if page, ok := strings.CutPrefix(path, "/v0/resource/plugins/"+pluginID); ok {
 		if page != accountsResourcePath {
-			return jsonManagementResponse(http.StatusNotFound, map[string]string{"error": "unknown cliproxy-antigravity resource"})
+			return jsonManagementResponse(http.StatusNotFound, map[string]string{"error": "unknown cpa-agy-relay resource"})
 		}
 		return accountsPageResponse()
 	}
@@ -409,7 +409,7 @@ func handleManagement(req managementRequest) managementResponse {
 		resp.Headers.Set("Cache-Control", "no-store")
 		return resp
 	default:
-		return jsonManagementResponse(http.StatusNotFound, map[string]string{"error": "unknown cliproxy-antigravity management route"})
+		return jsonManagementResponse(http.StatusNotFound, map[string]string{"error": "unknown cpa-agy-relay management route"})
 	}
 
 	cfg := currentConfig()

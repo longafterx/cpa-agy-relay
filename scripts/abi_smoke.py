@@ -114,7 +114,7 @@ def main() -> int:
             return call_rc, json.loads(data)
 
         mock_agy = make_mock_agy(root)
-        config = f'binary_path: "{mock_agy}"\nprint_timeout: 30m\n'.encode()
+        config = f'binary_path: "{mock_agy}"\nmode: print\nprint_timeout: 30m\n'.encode()
         rc, registration = call(
             "plugin.register",
             {
@@ -134,42 +134,49 @@ def main() -> int:
                 )
         assert result["capabilities"]["executor_model_scope"] == "oauth"
         fields = {f["Name"]: f for f in result["metadata"]["ConfigFields"]}
+        assert result["metadata"]["Name"] == "AgyRelay"
+        assert fields["mode"]["Default"] == "acp"
+        assert fields["acp_tool_transport"]["EnumValues"] == ["prompt", "mcp"]
         if fields["reasoning_effort"]["Type"] != "enum" or fields["reasoning_effort"]["EnumValues"] != ["low", "medium", "high", "xhigh", "max"] or fields["binary_path"]["Default"] != "agy":
             raise RuntimeError(f"unexpected config field metadata: {fields}")
 
         if result["capabilities"].get("model_router"):
             raise RuntimeError("model_router must stay off: models are registered per agy auth")
 
+        for method in ("executor.identifier", "auth.identifier", "quota.identifier"):
+            rc, identifier = call(method, {})
+            assert rc == 0 and identifier["result"]["identifier"] == "agy-relay", (method, identifier)
+
         rc, model_response = call("model.register", {})
         if rc != 0 or not model_response.get("ok"):
             raise RuntimeError(f"model registration failed: {model_response}")
         model_ids = [m["ID"] for m in model_response["result"]["Models"]]
-        if "agy/default" not in model_ids:
+        if model_ids != ["agy-relay/default"]:
             raise RuntimeError(f"expected default model: {model_ids}")
 
         rc, auth_models = call("model.for_auth", {"Metadata": {"home": tmp}})
         if rc != 0 or not auth_models.get("ok"):
             raise RuntimeError(f"model.for_auth failed: {auth_models}")
         auth_model_by_id = {m["ID"]: m for m in auth_models["result"]["Models"]}
-        if "agy/mock-model-high" not in auth_model_by_id or "agy/mock-model-xhigh" not in auth_model_by_id or "agy/mock-model" not in auth_model_by_id:
+        if "agy-relay/mock-model-high" not in auth_model_by_id or "agy-relay/mock-model-xhigh" not in auth_model_by_id or "agy-relay/mock-model" not in auth_model_by_id:
             raise RuntimeError(f"expected discovered models: {list(auth_model_by_id)}")
-        if auth_model_by_id["agy/mock-model-high"]["Name"] != "agy/mock-model-high" or auth_model_by_id["agy/mock-model-high"]["DisplayName"] != "Mock Model (High)":
-            raise RuntimeError(f"unexpected Name/DisplayName: {auth_model_by_id['agy/mock-model-high']}")
+        if auth_model_by_id["agy-relay/mock-model-high"]["Name"] != "agy-relay/mock-model-high" or auth_model_by_id["agy-relay/mock-model-high"]["DisplayName"] != "Mock Model (High)":
+            raise RuntimeError(f"unexpected Name/DisplayName: {auth_model_by_id['agy-relay/mock-model-high']}")
         model_ids = list(auth_model_by_id)
 
-        rc, route = call("model.route", {"RequestedModel": "agy/mock-model(high)"})
+        rc, route = call("model.route", {"RequestedModel": "agy-relay/mock-model(high)"})
         if rc != 0 or route["result"]["Handled"]:
             raise RuntimeError(f"model.route must not handle under oauth scope: {route}")
 
         chat_request = {
-            "model": "agy/mock-model-high",
+            "model": "agy-relay/mock-model-high",
             "messages": [{"role": "user", "content": "hello"}],
             "reasoning_effort": "high",
         }
         rc, execution = call(
             "executor.execute",
             {
-                "Model": "agy/mock-model-high",
+                "Model": "agy-relay/mock-model-high",
                 "Payload": base64.b64encode(json.dumps(chat_request).encode()).decode(),
             },
         )
@@ -192,7 +199,7 @@ def main() -> int:
         ]
         rc, execution = call(
             "executor.execute",
-            {"Model": "agy/mock-model-high", "Payload": base64.b64encode(json.dumps(chat_request).encode()).decode()},
+            {"Model": "agy-relay/mock-model-high", "Payload": base64.b64encode(json.dumps(chat_request).encode()).decode()},
         )
         if rc != 0 or not execution.get("ok"):
             raise RuntimeError(f"resume failed: {execution}")
@@ -201,10 +208,10 @@ def main() -> int:
             raise RuntimeError(f"resume changed the conversation ID: {resumed}")
 
         # A client prompt must never be expanded as an agy slash command.
-        slash_request = {"model": "agy/mock-model-high", "messages": [{"role": "user", "content": "/usage"}]}
+        slash_request = {"model": "agy-relay/mock-model-high", "messages": [{"role": "user", "content": "/usage"}]}
         rc, execution = call(
             "executor.execute",
-            {"Model": "agy/mock-model-high", "Payload": base64.b64encode(json.dumps(slash_request).encode()).decode()},
+            {"Model": "agy-relay/mock-model-high", "Payload": base64.b64encode(json.dumps(slash_request).encode()).decode()},
         )
         if rc != 0 or not execution.get("ok"):
             raise RuntimeError(f"slash-command executor call failed: {execution}")
@@ -213,26 +220,26 @@ def main() -> int:
             raise RuntimeError(f"client prompt was run as a slash command: {slash_payload}")
 
         # Client payload faults must not cool down the agy credential.
-        bad_request = {"model": "agy/mock-model-high", "messages": []}
+        bad_request = {"model": "agy-relay/mock-model-high", "messages": []}
         rc, execution = call(
             "executor.execute",
-            {"Model": "agy/mock-model-high", "Payload": base64.b64encode(json.dumps(bad_request).encode()).decode()},
+            {"Model": "agy-relay/mock-model-high", "Payload": base64.b64encode(json.dumps(bad_request).encode()).decode()},
         )
         if rc == 0 or execution["error"]["code"] != "request_scoped" or execution["error"]["http_status"] != 400:
             raise RuntimeError(f"expected request_scoped 400: {execution}")
 
         rc, management = call("management.register", {})
         routes = management.get("result", {}).get("routes", [])
-        if rc != 0 or not any(r.get("Path") == "/agy/limits" for r in routes):
-            raise RuntimeError(f"expected /agy/limits management route: {management}")
-        rc, limits = call("management.handle", {"Method": "GET", "Path": "/v0/management/agy/limits"})
+        if rc != 0 or not any(r.get("Path") == "/agy-relay/limits" for r in routes):
+            raise RuntimeError(f"expected /agy-relay/limits management route: {management}")
+        rc, limits = call("management.handle", {"Method": "GET", "Path": "/v0/management/agy-relay/limits"})
         if rc != 0 or not limits.get("ok") or limits["result"]["StatusCode"] != 200:
             raise RuntimeError(f"limits route failed: {limits}")
         report = json.loads(base64.b64decode(limits["result"]["Body"]))
         if report["groups"][0]["buckets"][0]["remaining_fraction"] != 0.5:
             raise RuntimeError(f"unexpected limits report: {report}")
 
-        rc, quota = call("quota.fetch", {"auth_index": "", "auth_id": "", "provider": "agy"})
+        rc, quota = call("quota.fetch", {"auth_index": "", "auth_id": "", "provider": "agy-relay"})
         if rc != 0 or not quota.get("ok") or quota["result"]["groups"][0]["displayName"] != "Mock Models":
             raise RuntimeError(f"quota.fetch failed: {quota}")
 

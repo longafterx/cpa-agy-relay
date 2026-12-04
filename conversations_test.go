@@ -20,10 +20,10 @@ func TestConversationSchedulerOnlyOverridesNativeRequests(t *testing.T) {
 	setTestConversationConfig(t)
 	owner := sessionHome(t.TempDir())
 	ref := conversationRef{NativeID: "native-session", Home: owner, Managed: true}
-	pickReq := schedulerRequest{Providers: []string{"agy"}, Candidates: []schedulerCandidate{
-		{ID: "second", Provider: "agy", Priority: 10, Attributes: map[string]string{sessionHomeAttr: sessionHome(t.TempDir())}},
-		{ID: "original", Provider: "agy", Priority: 0, Attributes: map[string]string{sessionHomeAttr: owner}},
-		{ID: "duplicate-home", Provider: "agy", Priority: -1, Attributes: map[string]string{sessionHomeAttr: owner}},
+	pickReq := schedulerRequest{Providers: []string{"agy-relay"}, Candidates: []schedulerCandidate{
+		{ID: "second", Provider: "agy-relay", Priority: 10, Attributes: map[string]string{sessionHomeAttr: sessionHome(t.TempDir())}},
+		{ID: "original", Provider: "agy-relay", Priority: 0, Attributes: map[string]string{sessionHomeAttr: owner}},
+		{ID: "duplicate-home", Provider: "agy-relay", Priority: -1, Attributes: map[string]string{sessionHomeAttr: owner}},
 		{ID: "foreign", Provider: "openai", Priority: 20, Attributes: map[string]string{sessionHomeAttr: "foreign"}},
 	}}
 
@@ -59,7 +59,7 @@ func TestPrepareExecutionPinsOrReplaysConversation(t *testing.T) {
 	ref := conversationRef{NativeID: "native-session", Home: sessionHome(owner), Managed: true}
 	id := ref.clientID()
 	req := rpcExecutorRequest{
-		Model:        "agy/default",
+		Model:        "agy-relay/default",
 		AuthID:       "alice@example.invalid.json",
 		AuthMetadata: map[string]any{"home": owner},
 		Payload: []byte(`{"conversation_id":"` + id + `","messages":[

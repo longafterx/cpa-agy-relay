@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -40,59 +39,6 @@ func TestSanitizeEmailForFilename(t *testing.T) {
 		if got != tc.expected {
 			t.Errorf("sanitizeEmailForFilename(%q) = %q, want %q", tc.input, got, tc.expected)
 		}
-	}
-}
-
-func TestEnsureAuthFileCreatesFile(t *testing.T) {
-	tmpDir := t.TempDir()
-	configYAML := []byte("auth-dir: " + tmpDir + "\n")
-
-	t.Setenv("ANTIGRAVITY_EMAIL", "test-user@example.com")
-	ensureAuthFile(configYAML, defaultConfig())
-
-	expectedPath := filepath.Join(tmpDir, "antigravity-test-user@example.com.json")
-	data, err := os.ReadFile(expectedPath)
-	if err != nil {
-		t.Fatalf("failed to read created auth file: %v", err)
-	}
-
-	var meta map[string]any
-	if err := json.Unmarshal(data, &meta); err != nil {
-		t.Fatalf("failed to unmarshal created auth file: %v", err)
-	}
-	if meta["type"] != "agy" {
-		t.Errorf("expected type agy, got %v", meta["type"])
-	}
-	if meta["email"] != "test-user@example.com" {
-		t.Errorf("expected email test-user@example.com, got %v", meta["email"])
-	}
-}
-
-func TestEnsureAuthFileOverwritesEmptyCandidate(t *testing.T) {
-	tmpDir := t.TempDir()
-	emptyFile := filepath.Join(tmpDir, "antigravity-old@example.com.json")
-	if err := os.WriteFile(emptyFile, []byte(""), 0o600); err != nil {
-		t.Fatalf("failed to write empty file: %v", err)
-	}
-
-	configYAML := []byte("auth-dir: " + tmpDir + "\n")
-	t.Setenv("ANTIGRAVITY_EMAIL", "new-user@example.com")
-	ensureAuthFile(configYAML, defaultConfig())
-
-	data, err := os.ReadFile(emptyFile)
-	if err != nil {
-		t.Fatalf("failed to read auth file: %v", err)
-	}
-	if len(data) == 0 {
-		t.Fatalf("expected empty candidate to be populated, but it is still 0 bytes")
-	}
-
-	var meta map[string]any
-	if err := json.Unmarshal(data, &meta); err != nil {
-		t.Fatalf("failed to unmarshal auth file: %v", err)
-	}
-	if meta["type"] != "agy" {
-		t.Errorf("expected type agy, got %v", meta["type"])
 	}
 }
 

@@ -25,7 +25,7 @@ jobs:
           cache: false
       - name: Format check
         run: |
-          unformatted="$(gofmt -l *.go scripts/*.go)"
+          unformatted="$(gofmt -l *.go scripts/*.go cmd/mcp-relay/*.go)"
           if [ -n "$unformatted" ]; then
             echo "Run 'make fmt'. Unformatted files:"
             echo "$unformatted"
@@ -48,11 +48,11 @@ jobs:
           go-version: "1.23.x"
           cache: false
       - name: Unit tests
-        run: CGO_ENABLED=1 go test -race -v ./...
-      - name: Build dynamic plugin
-        run: CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-X main.pluginVersion=0.0.0-ci" -o "$RUNNER_TEMP/cliproxy-antigravity.lib" .
+        run: make test
       - name: ABI smoke test
-        run: EXPECTED_PLUGIN_VERSION=0.0.0-ci python3 scripts/abi_smoke.py "$RUNNER_TEMP/cliproxy-antigravity.lib"
+        run: make smoke VERSION=0.0.0-ci
+      - name: Account management page
+        run: node --test scripts/accounts_page_test.mjs
 
   # Cross-compile every release target so a platform-specific break shows up on
   # the PR instead of on the tag.
@@ -94,5 +94,4 @@ jobs:
           if [ -n "${{ matrix.cc }}" ]; then
             export CC="${{ matrix.cc }}"
           fi
-          CGO_ENABLED=1 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
-            go build -trimpath -buildmode=c-shared -o "$RUNNER_TEMP/plugin.lib" .
+          make build GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }}

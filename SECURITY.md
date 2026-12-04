@@ -1,12 +1,12 @@
 # Security Policy & Execution Sandboxing
 
-`cliproxy-antigravity` is designed with strict security and process isolation standards for execution within the CLIProxyAPI host environment.
+`cpa-agy-relay` is designed with strict security and process isolation standards for execution within the CLIProxyAPI host environment.
 
 ---
 
 ## 1. Architectural Purpose
 
-`cliproxy-antigravity` deliberately operates as an external CLI runner for Google's official Antigravity CLI (`agy`).
+`cpa-agy-relay` deliberately operates as an external CLI runner for Google's official Antigravity CLI (`agy`).
 
 **Why this architecture is chosen:**
 - **Zero Token Extraction**: The plugin strictly avoids reading, persisting, exporting, or managing Antigravity OAuth tokens, refresh tokens, or session credentials.
@@ -17,7 +17,7 @@
 
 ## 2. Process Lifecycle & Orphan Prevention
 
-Spawning host processes requires rigorous lifecycle management to prevent process leaks and zombie processes. `cliproxy-antigravity` enforces the following guarantees:
+Spawning host processes requires rigorous lifecycle management to prevent process leaks and zombie processes. `cpa-agy-relay` enforces the following guarantees:
 
 - **Dedicated Process Groups**: Every spawned `agy` execution is assigned to its own dedicated process group (`Setpgid: true` on POSIX/Unix systems; `CREATE_NEW_PROCESS_GROUP` on Windows).
 - **Proactive Context Cancellation**: The execution is tied directly to the HTTP request context. Upon request completion, client disconnect, or timeout, Go's `cmd.Cancel` hook issues a termination signal to the entire process group (`SIGKILL` to `-pgid` on Unix), ensuring that neither `agy` nor any background workers/sub-tools linger.
@@ -54,4 +54,4 @@ To prevent command injection, binary substitution, or PATH manipulation attacks:
 
 ## Reporting Vulnerabilities
 
-If you discover a potential security issue in this plugin, please report it via private GitHub Security Advisories on [adeebahmad01/cliproxy-antigravity](https://github.com/adeebahmad01/cliproxy-antigravity/security/advisories/new) or by opening an issue on the repository.
+If you discover a potential security issue in this plugin, please report it via private GitHub Security Advisories on [longafterx/cpa-agy-relay](https://github.com/longafterx/cpa-agy-relay/security/advisories/new) or by opening an issue on the repository.

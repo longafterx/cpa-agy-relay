@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  PLUGIN_ID: cliproxy-antigravity
+  PLUGIN_ID: cpa-agy-relay
 
 jobs:
   test:
@@ -24,7 +24,7 @@ jobs:
           go-version: "1.23.x"
           cache: false
       - name: Unit tests
-        run: CGO_ENABLED=1 go test -v ./...
+        run: make test
 
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
@@ -74,9 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          mkdir -p dist
           LIB_NAME="${PLUGIN_ID}.${{ matrix.ext }}"
-          ARCHIVE_NAME="${PLUGIN_ID}_${VERSION}_${{ matrix.goos }}_${{ matrix.goarch }}.zip"
 
           if [ -n "${{ matrix.cc }}" ]; then
             export CC="${{ matrix.cc }}"
@@ -89,21 +87,12 @@ jobs:
             export GOARM64=v8.0 CGO_CFLAGS="-march=armv8-a"
           fi
 
-          CGO_ENABLED=1 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
-            go build -trimpath -buildmode=c-shared \
-            -ldflags "-s -w -X main.pluginVersion=${VERSION}" \
-            -o "dist/${LIB_NAME}" .
-          rm -f dist/*.h
+          make package VERSION="$VERSION" GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }}
 
-          # Verify the embedded version on native runners before packaging.
+          # Verify the embedded version on native runners from the packaged build.
           if [ "$(go env GOOS)" = "${{ matrix.goos }}" ] && [ "$(go env GOARCH)" = "${{ matrix.goarch }}" ]; then
-            EXPECTED_PLUGIN_VERSION="${VERSION}" python3 scripts/abi_smoke.py "dist/${LIB_NAME}"
+            EXPECTED_PLUGIN_VERSION="${VERSION}" python3 scripts/abi_smoke.py "./${LIB_NAME}"
           fi
-
-          go run scripts/package-release.go \
-            -library "dist/${LIB_NAME}" \
-            -archive "dist/${ARCHIVE_NAME}" \
-            -checksum "dist/${ARCHIVE_NAME}.sha256"
 
       - uses: actions/upload-artifact@v7
         with:

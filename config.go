@@ -38,9 +38,6 @@ type pluginConfig struct {
 	AccountHome string
 }
 
-// build-seed sets this to modeACP at link time. Explicit mode configuration wins.
-var defaultMode = modePrint
-
 func defaultConfig() pluginConfig {
 	return pluginConfig{
 		BinaryPath:              "agy",
@@ -50,7 +47,7 @@ func defaultConfig() pluginConfig {
 		MaxPromptBytes:          defaultMaxPromptBytes,
 		MaxPromptAction:         promptActionStage,
 		StreamKeepaliveInterval: defaultStreamKeepalive,
-		Mode:                    defaultMode,
+		Mode:                    modeACP,
 		ACPToolTransport:        "prompt",
 	}
 }
@@ -424,12 +421,10 @@ func parsePluginConfig(raw []byte) (pluginConfig, error) {
 			}
 			cfg.Mode = mode
 		case "acp_tool_transport":
-			if providerID == "agy-seed" {
-				if value != "prompt" && value != "mcp" {
-					return pluginConfig{}, fmt.Errorf("line %d: acp_tool_transport must be prompt or mcp", lineNo+1)
-				}
-				cfg.ACPToolTransport = value
+			if value != "prompt" && value != "mcp" {
+				return pluginConfig{}, fmt.Errorf("line %d: acp_tool_transport must be prompt or mcp", lineNo+1)
 			}
+			cfg.ACPToolTransport = value
 		case "conv_debug_file":
 			cfg.ConvDebugFile = expandHome(value)
 		case "accounts_dir":

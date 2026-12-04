@@ -22,10 +22,9 @@ Requirements:
 Run:
 
 ```bash
-gofmt -w *.go
-go test ./...
-CGO_ENABLED=1 go build -buildmode=c-shared -o /tmp/cliproxy-antigravity.so .
-python3 scripts/abi_smoke.py /tmp/cliproxy-antigravity.so
+make fmt
+make test
+make smoke
 ```
 
 Tests must not require a real Antigravity account. Keep unit and ABI tests deterministic and offline.

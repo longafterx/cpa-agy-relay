@@ -47,9 +47,9 @@ func makeMCPCatalog(specs []json.RawMessage) (mcpCatalog, error) {
 		}
 		f := spec.Function
 		name := f.Name
-		if !nativeToolName.MatchString(name) || strings.HasPrefix(name, "seed_alias_") {
+		if !nativeToolName.MatchString(name) || strings.HasPrefix(name, "relay_alias_") {
 			digest := sha256.Sum256([]byte(name))
-			name = fmt.Sprintf("seed_alias_%x", digest[:12])
+			name = fmt.Sprintf("relay_alias_%x", digest[:12])
 		}
 		if _, exists := c.names[name]; exists {
 			return c, pError(errorCodeRequestScoped, "duplicate MCP tool name: "+f.Name, 400)

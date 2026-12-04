@@ -28,7 +28,7 @@ jobs:
           languages: go
           build-mode: manual
       - name: Build
-        run: CGO_ENABLED=1 go build -buildmode=c-shared -o "$RUNNER_TEMP/plugin.so" .
+        run: make build
       - uses: github/codeql-action/analyze@v3
         with:
           category: "/language:go"

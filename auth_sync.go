@@ -8,12 +8,7 @@ import (
 	"sync"
 )
 
-func accountFilePrefix() string {
-	if providerID == "agy" {
-		return "antigravity-"
-	}
-	return providerID + "-"
-}
+const accountFilePrefix = providerID + "-"
 
 // ensureAuthFile ensures an auth file for the agy provider is present in CLIProxyAPI's
 // auth-dir so the credential and quota card are displayed in CLIProxyAPI's management UI.
@@ -34,8 +29,6 @@ func ensureAuthFile(configYAML []byte, cfg pluginConfig) {
 		return
 	}
 
-	var emptyCandidate string
-	hasAgyAuth := false
 	knownHomes := map[string]bool{}
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
@@ -46,18 +39,11 @@ func ensureAuthFile(configYAML []byte, cfg pluginConfig) {
 		if errRead != nil {
 			continue
 		}
-		if len(strings.TrimSpace(string(data))) == 0 {
-			if providerID == "agy" && (strings.HasPrefix(strings.ToLower(entry.Name()), "antigravity") || strings.HasPrefix(strings.ToLower(entry.Name()), "agy")) {
-				emptyCandidate = filePath
-			}
-			continue
-		}
 		var meta struct {
 			Type string `json:"type"`
 			Home string `json:"home"`
 		}
 		if errParse := json.Unmarshal(data, &meta); errParse == nil && strings.EqualFold(meta.Type, providerID) {
-			hasAgyAuth = true
 			if home, errHome := validateWorkdir(meta.Home); errHome == nil && home != "" {
 				knownHomes[home] = true
 				_ = markAuthFileIssued(home)
@@ -68,31 +54,6 @@ func ensureAuthFile(configYAML []byte, cfg pluginConfig) {
 	if cfg.AccountsDir != "" {
 		syncAccountAuthFiles(authDir, cfg.AccountsDir, knownHomes)
 	}
-
-	// The process HOME account is only added when no agy auth file exists yet. With accounts_dir
-	// set it must also be signed in, so an unused default home does not join the rotation.
-	if hasAgyAuth || providerID != "agy" {
-		return
-	}
-	if cfg.AccountsDir != "" {
-		home, errHome := os.UserHomeDir()
-		if errHome != nil || !accountSignedIn(home) {
-			return
-		}
-	}
-
-	// Determine account identifier / email from official agy CLI config
-	email := detectAntigravityEmail()
-	if email == "" {
-		email = "antigravity-cli"
-	}
-
-	targetPath := emptyCandidate
-	if targetPath == "" {
-		safeEmail := sanitizeEmailForFilename(email)
-		targetPath = filepath.Join(authDir, accountFilePrefix()+safeEmail+".json")
-	}
-	writeAgyAuthFile(targetPath, email, "")
 }
 
 // syncAccountAuthFiles adds an auth file for every signed-in account home under accountsDir
@@ -114,9 +75,9 @@ func syncAccountAuthFiles(authDir, accountsDir string, knownHomes map[string]boo
 		if email == "" {
 			email = entry.Name()
 		}
-		targetPath := filepath.Join(authDir, accountFilePrefix()+sanitizeEmailForFilename(email)+".json")
+		targetPath := filepath.Join(authDir, accountFilePrefix+sanitizeEmailForFilename(email)+".json")
 		if _, errStat := os.Stat(targetPath); errStat == nil {
-			targetPath = filepath.Join(authDir, accountFilePrefix()+sanitizeEmailForFilename(email)+"-"+sanitizeEmailForFilename(entry.Name())+".json")
+			targetPath = filepath.Join(authDir, accountFilePrefix+sanitizeEmailForFilename(email)+"-"+sanitizeEmailForFilename(entry.Name())+".json")
 			if _, errStat := os.Stat(targetPath); errStat == nil {
 				continue
 			}
@@ -164,7 +125,7 @@ func writeAgyAuthFile(path, email, home string) bool {
 
 // authFileIssuedMarker sits in an account home once an auth file was created for it, so an auth
 // file deleted in the panel stays deleted instead of being recreated from the signed-in home.
-const authFileIssuedMarker = ".cpa-auth-file-issued"
+const authFileIssuedMarker = "." + pluginID + "-auth-file-issued"
 
 func markAuthFileIssued(home string) error {
 	marker := filepath.Join(home, authFileIssuedMarker)
@@ -289,21 +250,6 @@ func resolveAuthDir(configYAML []byte) string {
 		return filepath.Join(home, ".cli-proxy-api")
 	}
 	return ""
-}
-
-func detectAntigravityEmail() string {
-	if email := strings.TrimSpace(os.Getenv("ANTIGRAVITY_EMAIL")); email != "" {
-		return email
-	}
-	if email := strings.TrimSpace(os.Getenv("AGY_EMAIL")); email != "" {
-		return email
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return emailFromHome(home)
 }
 
 // emailFromHome reads the signed-in account's email from the agy state under home.
