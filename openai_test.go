@@ -540,7 +540,7 @@ func TestPrepareAgyExecutionStagesOnlyWhenConfigured(t *testing.T) {
 	t.Cleanup(func() { setConfig(defaultConfig()) })
 
 	// Under the threshold: inline prompt, nothing staged, nothing to clean up.
-	run, err := prepareAgyExecution(stagedRequest(t, 1000))
+	run, err := prepareExecution(stagedRequest(t, 1000))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +549,7 @@ func TestPrepareAgyExecutionStagesOnlyWhenConfigured(t *testing.T) {
 	}
 
 	// Over the threshold: staged, handoff prompt names the file, cleanup removes it.
-	run, err = prepareAgyExecution(stagedRequest(t, 220000))
+	run, err = prepareExecution(stagedRequest(t, 220000))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,10 +608,12 @@ func stagedPathFromHandoff(t *testing.T, handoff string) string {
 // Staging is enabled by default at 150000 bytes, and max_prompt_bytes: 0 disables it.
 func TestPrepareAgyExecutionStagesByDefaultAndRespectsZeroDisable(t *testing.T) {
 	useTempStagingDir(t)
-	setConfig(defaultConfig())
+	cfg := defaultConfig()
+	cfg.Mode = modePrint
+	setConfig(cfg)
 	t.Cleanup(func() { setConfig(defaultConfig()) })
 
-	run, err := prepareAgyExecution(stagedRequest(t, 220000))
+	run, err := prepareExecution(stagedRequest(t, 220000))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,10 +624,10 @@ func TestPrepareAgyExecutionStagesByDefaultAndRespectsZeroDisable(t *testing.T) 
 		t.Fatalf("expected default config to stage oversized prompt, got staged=%d prompt=%d", run.stagedBytes, run.promptBytes)
 	}
 
-	disabled := defaultConfig()
+	disabled := cfg
 	disabled.MaxPromptBytes = 0
 	setConfig(disabled)
-	runDisabled, err := prepareAgyExecution(stagedRequest(t, 220000))
+	runDisabled, err := prepareExecution(stagedRequest(t, 220000))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -756,7 +758,7 @@ func TestPromptForTokenCountUsesFullPromptWhenStaged(t *testing.T) {
 	setConfig(pluginConfig{BinaryPath: "agy", MaxPromptBytes: 200000})
 	t.Cleanup(func() { setConfig(defaultConfig()) })
 	req := stagedRequest(t, 220000)
-	run, err := prepareAgyExecution(req)
+	run, err := prepareExecution(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -791,7 +793,7 @@ func TestStagedPromptRemovedOnFailure(t *testing.T) {
 
 	req := stagedRequest(t, 8000)
 	// Prove staging happens for this request before the turn runs.
-	prepared, err := prepareAgyExecution(req)
+	prepared, err := prepareExecution(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -882,7 +884,7 @@ func TestMaxPromptActionErrorReturns413WithoutStaging(t *testing.T) {
 	t.Cleanup(func() { setConfig(defaultConfig()) })
 
 	req := stagedRequest(t, 40000)
-	_, err := prepareAgyExecution(req)
+	_, err := prepareExecution(req)
 	var pe *pluginError
 	if !errors.As(err, &pe) || pe.HTTPStatus != http.StatusRequestEntityTooLarge || pe.Code != errorCodeRequestScoped || pe.Retryable {
 		t.Fatalf("expected non-retryable 413 %s, got %#v", errorCodeRequestScoped, err)
@@ -945,7 +947,7 @@ func TestPromptForTokenCountUsesFullPromptOnManagedResumeAndHandoff(t *testing.T
 		Payload:      payload,
 	}
 
-	run, err := prepareAgyExecution(resumeReq)
+	run, err := prepareExecution(resumeReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -969,7 +971,7 @@ func TestPromptForTokenCountUsesFullPromptOnManagedResumeAndHandoff(t *testing.T
 		AuthMetadata: map[string]any{"home": origDir},
 		Payload:      earlyPayload,
 	}
-	earlyRun, err := prepareAgyExecution(earlyResumeReq)
+	earlyRun, err := prepareExecution(earlyResumeReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1017,7 +1019,7 @@ func TestPromptForTokenCountUsesFullPromptOnManagedResumeAndHandoff(t *testing.T
 		Headers:      headers,
 		Payload:      payload,
 	}
-	handoffRun, err := prepareAgyExecution(handoffReq)
+	handoffRun, err := prepareExecution(handoffReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1135,7 +1137,7 @@ func TestExecuteStreamKillsSilentAgyOnKeepaliveError(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		executeStream(req, run)
+		executePrintStream(req, run)
 		close(done)
 	}()
 

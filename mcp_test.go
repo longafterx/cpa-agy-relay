@@ -146,15 +146,19 @@ func TestMCPNativeRoundTrip(t *testing.T) {
 	req := rpcExecutorRequest{AuthID: "account", Headers: http.Header{}}
 	chat := chatCompletionRequest{Messages: []chatMessage{{Role: "user", Content: json.RawMessage(`"lookup"`)}}, Tools: []json.RawMessage{json.RawMessage(`{"type":"function","function":{"name":"lookup","description":"private_schema_marker","parameters":{"type":"object"}}}`)}}
 	do := func() (agyResult, error) {
-		t.Helper()
-		req.Payload, _ = json.Marshal(chat)
-		return executeNonStreamACP(req, cfg, opts)
+		request := req
+		payload, err := json.Marshal(chat)
+		if err != nil {
+			return agyResult{}, err
+		}
+		request.Payload = payload
+		return executeNonStreamACP(request, cfg, opts)
 	}
 	first, err := do()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cancelMCPTurns(nil) })
+	t.Cleanup(func() { mcpTurns.cancelExcept(nil) })
 	result := first
 	for step := 0; step < 2; step++ {
 		if len(result.nativeCalls) != 1 || result.nativeCalls[0].Function.Name != "lookup" {
@@ -180,14 +184,35 @@ func TestMCPNativeRoundTrip(t *testing.T) {
 				t.Fatalf("misrouted result: %v", err)
 			}
 			req.AuthID = "account"
+			tool := &chat.Messages[len(chat.Messages)-1]
+			valid := tool.Content
+			tool.Content = json.RawMessage(`[{"type":"unsupported"}]`)
+			if _, err := do(); mcpErrorStatus(err) != http.StatusBadRequest {
+				t.Fatalf("invalid tool result: %v", err)
+			}
+			tool.Content = valid
 		}
-		result, err = do()
-		if err != nil {
-			t.Fatal(err)
+
+		// Two clients retry the same valid result. Only one can resume the turn.
+		type reply struct {
+			result agyResult
+			err    error
 		}
-		if _, err := do(); mcpErrorStatus(err) != 409 {
-			t.Fatalf("accepted duplicate: %v", err)
+		replies := make(chan reply, 2)
+		for range 2 {
+			go func() {
+				res, err := do()
+				replies <- reply{res, err}
+			}()
 		}
+		first, second := <-replies, <-replies
+		if first.err != nil {
+			first, second = second, first
+		}
+		if first.err != nil || mcpErrorStatus(second.err) != http.StatusConflict {
+			t.Fatalf("concurrent results: got errors (%v, %v), want one success and one conflict", first.err, second.err)
+		}
+		result = first.result
 	}
 	if !result.nativeMCP || result.Response != "client-result" {
 		t.Fatalf("final response %+v", result)
@@ -231,7 +256,7 @@ func TestMCPClientIsolationAndCancellation(t *testing.T) {
 	first.Headers = http.Header{"Authorization": {"Bearer test-client-one"}}
 	second := req
 	second.Headers = http.Header{"Authorization": {"Bearer test-client-two"}}
-	t.Cleanup(func() { cancelMCPTurns(nil) })
+	t.Cleanup(func() { mcpTurns.cancelExcept(nil) })
 	r1, err := executeNonStreamACP(first, cfg, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -245,14 +270,14 @@ func TestMCPClientIsolationAndCancellation(t *testing.T) {
 		t.Fatal("independent calls share an ID")
 	}
 	scope1, scope2 := mcpScope(first, cfg, opts), mcpScope(second, cfg, opts)
-	if _, err := takeMCPWaiter(id1, scope2); mcpErrorStatus(err) != 409 {
+	if _, err := mcpTurns.claim(id1, scope2); mcpErrorStatus(err) != 409 {
 		t.Fatalf("cross-client resume: %v", err)
 	}
-	w1, err := takeMCPWaiter(id1, scope1)
+	w1, err := mcpTurns.claim(id1, scope1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w2, err := takeMCPWaiter(id2, scope2)
+	w2, err := mcpTurns.claim(id2, scope2)
 	if err != nil {
 		t.Fatal(err)
 	}

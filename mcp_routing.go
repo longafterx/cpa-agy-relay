@@ -62,14 +62,12 @@ func nativeResultID(body []byte) string {
 }
 
 func pickMCPAccount(id string, candidates []schedulerCandidate) (schedulerResponse, error) {
-	mcpTurns.Lock()
-	w := mcpTurns.waiting[id]
-	mcpTurns.Unlock()
-	if w == nil {
+	owner, ok := mcpTurns.owner(id)
+	if !ok {
 		return schedulerResponse{}, pError(errorCodeRequestScoped, "native MCP tool call is no longer waiting", http.StatusConflict)
 	}
 	for _, c := range candidates {
-		if c.ID == w.turn.authID && strings.EqualFold(c.Provider, providerID) {
+		if c.ID == owner && strings.EqualFold(c.Provider, providerID) {
 			return schedulerResponse{Handled: true, AuthID: c.ID}, nil
 		}
 	}

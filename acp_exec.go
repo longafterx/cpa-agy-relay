@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -17,15 +16,8 @@ import (
 const (
 	acpImageMaxBytes     = 20 << 20
 	acpImageFetchTimeout = 30 * time.Second
-	acpDiscoverTimeout   = 20 * time.Second
 	acpMaxRedirects      = 5
 )
-
-// useACP reports whether a request runs on the resident agy. Requests carrying a
-// conversation_id stay on print mode so conversations.go handles native resumes and handoffs.
-func useACP(cfg pluginConfig, opts agyOptions) bool {
-	return cfg.Mode == modeACP && strings.TrimSpace(opts.ConversationID) == ""
-}
 
 // remoteFetchClientOverride lets tests inject an HTTP client without bypassing SSRF tests.
 var remoteFetchClientOverride *http.Client
@@ -221,7 +213,7 @@ func executeNonStreamACP(req rpcExecutorRequest, cfg pluginConfig, opts agyOptio
 	return result, nil
 }
 
-// executeStreamACP mirrors executeStream's SSE framing, fed by ACP agent_message_chunk updates.
+// executeStreamACP feeds ACP agent_message_chunk updates into the shared SSE stream.
 func executeStreamACP(req rpcExecutorRequest, cfg pluginConfig, opts agyOptions) {
 	streamID := req.StreamID
 	if useNativeMCP(req, cfg, opts) {
@@ -244,9 +236,7 @@ func executeStreamACP(req rpcExecutorRequest, cfg pluginConfig, opts agyOptions)
 		}
 		if err := finishACPStream(out, result.nativeCalls, req, result.Usage); err != nil {
 			for _, call := range result.nativeCalls {
-				if w, e := takeMCPWaiter(call.ID, mcpScope(req, cfg, opts)); e == nil {
-					w.turn.cancel()
-				}
+				mcpTurns.cancelCall(call.ID, mcpScope(req, cfg, opts))
 			}
 			out.closeError(err)
 		}
@@ -359,86 +349,6 @@ func finishACPStream(out *chatStream, calls []openAIToolCall, req rpcExecutorReq
 	}
 	out.finish()
 	return nil
-}
-
-// discoverModelsACP lists the models of cfg's account from its resident agy.
-func discoverModelsACP(cfg pluginConfig) ([]modelInfo, map[string]string, error) {
-	if err := beginACPWork(); err != nil {
-		return nil, nil, err
-	}
-	defer endACPWork()
-
-	c := livePooledACP(cfg)
-	switch {
-	case c != nil:
-	case cfg.ACPToolTransport != "mcp" && (cfg.AccountHome != "" || processHomeServesRequests()):
-		var err error
-		if c, err = acquireACP(cfg); err != nil {
-			return nil, nil, err
-		}
-	default:
-		temp, err := startACP(cfg, "discovery", true)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer func() {
-			untrackTempACP(temp)
-			temp.shutdown(errors.New("discovery finished"))
-		}()
-		c = temp
-	}
-	c.busy.Add(1)
-	defer c.busy.Add(-1)
-	ctx, cancel := context.WithTimeout(context.Background(), acpDiscoverTimeout)
-	defer cancel()
-	cwd := resolveSessionWorkdir(cfg.Workdir)
-	set, err := c.listModels(ctx, cwd)
-	if err != nil {
-		return nil, nil, err
-	}
-	var models []modelInfo
-	mapping := map[string]string{}
-	seen := map[string]bool{}
-	add := func(o acpModelOption, description string) {
-		id := providerID + "/" + o.ID
-		if seen[id] {
-			return
-		}
-		seen[id] = true
-		label := nonEmpty(o.Name, humanizeModelName(o.ID))
-		models = append(models, modelInfo{
-			ID:                         id,
-			Object:                     "model",
-			OwnedBy:                    "google-antigravity-cli",
-			DisplayName:                label,
-			Name:                       id,
-			Description:                description,
-			SupportedGenerationMethods: []string{"chat"},
-			UserDefined:                true,
-		})
-		mapping[id] = o.ID
-		mapping[label] = o.ID
-	}
-	for _, o := range set.Bases {
-		add(o, "Discovered from the resident agy acp session with configurable reasoning effort.")
-	}
-	for _, o := range set.Variants {
-		add(o, "Discovered from the resident agy acp session.")
-	}
-	if len(models) == 0 {
-		return nil, nil, fmt.Errorf("agy acp reported no models")
-	}
-	return models, mapping, nil
-}
-
-func processHomeServesRequests() bool {
-	homes, _ := enabledAgyHomes(currentAuthDir())
-	for _, home := range homes {
-		if home == "" {
-			return true
-		}
-	}
-	return false
 }
 
 // safeGo runs fn on a goroutine that can never take the CLIProxyAPI process down with a panic.

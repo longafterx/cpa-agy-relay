@@ -6,16 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"reflect"
 	"strings"
-	"sync"
 	"time"
 )
-
-const maxMCPTurns = 4
-const mcpResultTimeout = 150 * time.Second // agy expires an IDE tool call after three minutes
 
 type mcpTurn struct {
 	authID string
@@ -28,29 +23,6 @@ type mcpTurn struct {
 	done   chan struct{}
 	result agyResult
 	err    error
-}
-
-type mcpWaiter struct {
-	history string
-	turn    *mcpTurn
-	call    *mcpInvocation
-	timer   *time.Timer
-}
-
-var mcpTurns = struct {
-	sync.Mutex
-	live    map[*mcpTurn]bool
-	waiting map[string]*mcpWaiter
-}{live: map[*mcpTurn]bool{}, waiting: map[string]*mcpWaiter{}}
-
-func cancelMCPTurns(keep map[string]bool) {
-	mcpTurns.Lock()
-	defer mcpTurns.Unlock()
-	for t := range mcpTurns.live {
-		if !keep[t.home] {
-			t.cancel()
-		}
-	}
 }
 
 func mcpScope(req rpcExecutorRequest, cfg pluginConfig, opts agyOptions) string {
@@ -106,52 +78,6 @@ func nativeToolContent(raw json.RawMessage) ([]map[string]any, error) {
 	return out, nil
 }
 
-// Caller holds mcpTurns' lock.
-func waitingMCPCall(id, scope string) (*mcpWaiter, error) {
-	w := mcpTurns.waiting[id]
-	if w == nil || w.turn.scope != scope || w.turn.ctx.Err() != nil {
-		return nil, pError(errorCodeRequestScoped, "native tool call expired, already answered, or belongs to another account or client", 409)
-	}
-	return w, nil
-}
-
-func takeMCPWaiter(id, scope string) (*mcpWaiter, error) {
-	mcpTurns.Lock()
-	defer mcpTurns.Unlock()
-	w, err := waitingMCPCall(id, scope)
-	if err != nil {
-		return nil, err
-	}
-	delete(mcpTurns.waiting, id)
-	w.timer.Stop()
-	return w, nil
-}
-
-func (t *mcpTurn) park(call *mcpInvocation, history string) error {
-	mcpTurns.Lock()
-	defer mcpTurns.Unlock()
-	select {
-	case <-t.done:
-		return errors.New("MCP session ended before tool delivery")
-	default:
-	}
-	if err := t.ctx.Err(); err != nil {
-		return err
-	}
-	id := call.call.ID
-	w := &mcpWaiter{turn: t, call: call, history: history}
-	w.timer = time.AfterFunc(mcpResultTimeout, func() {
-		mcpTurns.Lock()
-		defer mcpTurns.Unlock()
-		if mcpTurns.waiting[id] == w {
-			delete(mcpTurns.waiting, id)
-			t.cancel()
-		}
-	})
-	mcpTurns.waiting[id] = w
-	return nil
-}
-
 func (t *mcpTurn) next(ctx context.Context, messages []chatMessage, required bool, onText func(string) error) (agyResult, error) {
 	var segment strings.Builder
 	for {
@@ -169,7 +95,7 @@ func (t *mcpTurn) next(ctx context.Context, messages []chatMessage, required boo
 			text, _ := json.Marshal(segment.String())
 			assistant := chatMessage{Role: "assistant", Content: text, ToolCalls: calls}
 			history := append(messages[:len(messages):len(messages)], assistant)
-			if err := t.park(call, convKey("", nil, history)); err != nil {
+			if err := mcpTurns.park(t, call, convKey("", nil, history)); err != nil {
 				t.cancel()
 				return agyResult{}, err
 			}
@@ -219,9 +145,7 @@ func executeNativeMCP(ctx context.Context, req rpcExecutorRequest, cfg pluginCon
 		return agyResult{}, err
 	}
 	if resume {
-		mcpTurns.Lock()
-		w, err := waitingMCPCall(msg.ToolCallID, scope)
-		mcpTurns.Unlock()
+		w, err := mcpTurns.peek(msg.ToolCallID, scope)
 		if err != nil {
 			return agyResult{}, err
 		}
@@ -241,7 +165,7 @@ func executeNativeMCP(ctx context.Context, req rpcExecutorRequest, cfg pluginCon
 			return agyResult{}, err
 		}
 		// Validation and media conversion can be retried without consuming a live call.
-		w, err = takeMCPWaiter(msg.ToolCallID, scope)
+		w, err = mcpTurns.claim(msg.ToolCallID, scope)
 		if err != nil {
 			return agyResult{}, err
 		}
@@ -269,22 +193,16 @@ func executeNativeMCP(ctx context.Context, req rpcExecutorRequest, cfg pluginCon
 		authID: req.AuthID, home: cfg.AccountHome, scope: scope,
 		ctx: life, cancel: cancel, text: make(chan string), done: make(chan struct{}),
 	}
-	mcpTurns.Lock()
-	if len(mcpTurns.live) >= maxMCPTurns {
-		mcpTurns.Unlock()
+	if err := mcpTurns.start(t); err != nil {
 		cancel()
 		releaseMediaRefs(paths)
-		return agyResult{}, pRetryableError("mcp_busy", "all native MCP sessions are in use", http.StatusServiceUnavailable)
+		return agyResult{}, err
 	}
-	mcpTurns.live[t] = true
-	mcpTurns.Unlock()
 	t.bridge, err = newMCPBridge(life, cancel, catalog)
 	if err != nil {
 		cancel()
 		releaseMediaRefs(paths)
-		mcpTurns.Lock()
-		delete(mcpTurns.live, t)
-		mcpTurns.Unlock()
+		mcpTurns.finish(t)
 		return agyResult{}, err
 	}
 	go func() {
@@ -294,16 +212,8 @@ func executeNativeMCP(ctx context.Context, req rpcExecutorRequest, cfg pluginCon
 			}
 			cancel()
 			releaseMediaRefs(paths)
-			mcpTurns.Lock()
-			delete(mcpTurns.live, t)
-			for id, w := range mcpTurns.waiting {
-				if w.turn == t {
-					w.timer.Stop()
-					delete(mcpTurns.waiting, id)
-				}
-			}
+			mcpTurns.finish(t)
 			close(t.done)
-			mcpTurns.Unlock()
 			_ = os.RemoveAll(t.bridge.dir)
 		}()
 		t.result, t.err = t.run(cfg, opts, blocks)
@@ -313,7 +223,7 @@ func executeNativeMCP(ctx context.Context, req rpcExecutorRequest, cfg pluginCon
 
 func (t *mcpTurn) run(cfg pluginConfig, opts agyOptions, blocks []acpPromptBlock) (agyResult, error) {
 	cfg.DangerouslySkipPermissions = false
-	c, err := startACPWithBridge(cfg, "", t.bridge)
+	c, err := startACP(cfg, "", t.bridge)
 	if err != nil {
 		return agyResult{}, err
 	}

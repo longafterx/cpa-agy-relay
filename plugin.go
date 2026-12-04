@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -350,74 +349,21 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 		if err := json.Unmarshal(request, &req); err != nil {
 			return nil, pError("invalid_request", "could not decode streaming executor request: "+err.Error(), 400)
 		}
-		if strings.TrimSpace(req.StreamID) == "" {
-			return nil, pError("stream_unavailable", "CLIProxyAPI did not provide a plugin stream ID", 500)
-		}
-		cfg, err := withAccount(currentConfig(), req.AuthMetadata)
+		resp, err := startExecutorStream(req)
 		if err != nil {
 			return nil, err
 		}
-		opts, acp := resolveExecutionOptionsForRequest(req, cfg)
-		if acp {
-			if err := checkModelLimits(cfg, opts.NativeModel); err != nil {
-				return nil, err
-			}
-			if err := beginACPWork(); err != nil {
-				return nil, err
-			}
-			safeGo("executeStreamACP", func() {
-				defer endACPWork()
-				executeStreamACP(req, cfg, opts)
-			})
-			headers := http.Header{"Content-Type": []string{"text/event-stream"}}
-			mergeHeaders(headers, limitHeaders(cfg, opts.NativeModel))
-			return okEnvelope(executorStreamResponse{Headers: headers})
-		}
-		run, err := prepareAgyExecution(req)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkModelLimits(run.cfg, run.opts.NativeModel); err != nil {
-			if run.cleanup != nil {
-				run.cleanup()
-			}
-			return nil, err
-		}
-		run.opts.OutputFormat = "stream-json"
-		safeGo("executeStream", func() { executeStream(req, run) })
-		headers := http.Header{"Content-Type": []string{"text/event-stream"}}
-		if run.session.NativeID != "" {
-			if id := run.session.clientID(); id != "" {
-				headers.Set(conversationHeader, id)
-			}
-		}
-		mergeHeaders(headers, limitHeaders(run.cfg, run.opts.NativeModel))
-		if run.promptBytes > 0 {
-			headers.Set(promptBytesHeader, fmt.Sprintf("%d", run.promptBytes))
-		}
-		// Observable, not silent: the turn was staged to a file agy reads in full.
-		if run.stagedBytes > 0 {
-			headers.Set(promptStagedHeader, fmt.Sprintf("%d", run.stagedBytes))
-		}
-		return okEnvelope(executorStreamResponse{Headers: headers})
+		return okEnvelope(resp)
 
 	case methodExecutorCountTokens:
 		var req rpcExecutorRequest
 		if err := json.Unmarshal(request, &req); err != nil {
 			return nil, pError("invalid_request", "could not decode count-tokens request: "+err.Error(), 400)
 		}
-		// Never stage, reject on max_prompt_bytes, or discover models for count_tokens:
-		// clients call this specifically to measure oversized conversations before compacting.
-		run, err := prepareAgyExecutionWithOptions(req, false, false)
+		estimated, err := countTokens(req)
 		if err != nil {
 			return nil, err
 		}
-		if run.cleanup != nil {
-			defer run.cleanup()
-		}
-		// Token counting must reflect the conversation, not the short handoff that
-		// replaced an oversized prompt.
-		estimated := estimateTokens(promptForTokenCount(req, run))
 		payload, _ := json.Marshal(map[string]int{"total_tokens": estimated})
 		return okEnvelope(executorResponse{Payload: payload, Headers: http.Header{"Content-Type": []string{"application/json"}}})
 
@@ -607,31 +553,4 @@ func okEnvelope(v any) ([]byte, error) {
 func mustErrorEnvelope(pe *pluginError) []byte {
 	raw, _ := json.Marshal(envelope{OK: false, Error: pe.envelopeError()})
 	return raw
-}
-
-// promptForTokenCount returns the full conversation prompt a request represents,
-// without staged handoff wrapping or native-resume history trimming.
-func promptForTokenCount(req rpcExecutorRequest, run agyExecution) string {
-	if run.opts.ConversationID != "" {
-		if chatReq, err := decodeChatRequest(req.Payload); err == nil {
-			if full, err := buildChatPrompt(chatReq, "", run.cfg.Workdir); err == nil {
-				return full
-			}
-		}
-	}
-	if run.fullPrompt != "" {
-		return run.fullPrompt
-	}
-	if run.stagedBytes == 0 {
-		return run.prompt
-	}
-	chatReq, err := decodeChatRequest(req.Payload)
-	if err != nil {
-		return run.prompt
-	}
-	full, err := buildChatPrompt(chatReq, "", run.cfg.Workdir)
-	if err != nil {
-		return run.prompt
-	}
-	return full
 }

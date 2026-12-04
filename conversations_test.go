@@ -68,31 +68,31 @@ func TestPrepareExecutionPinsOrReplaysConversation(t *testing.T) {
 			{"role":"user","content":"Next turn"}
 		]}`),
 	}
-	run, err := prepareAgyExecution(req)
+	run, err := prepareExecution(req)
 	if err != nil || run.opts.ConversationID != "native-session" || run.prompt != "Next turn" {
 		t.Fatalf("resume should send just the new turn and native ID: %+v, %v", run, err)
 	}
 	req.AuthMetadata["home"] = alternate
-	if _, err := prepareAgyExecution(req); asPluginError(err).HTTPStatus != http.StatusConflict {
+	if _, err := prepareExecution(req); asPluginError(err).HTTPStatus != http.StatusConflict {
 		t.Fatalf("executor must enforce affinity even if the scheduler is bypassed: %v", err)
 	}
 	req.Headers = make(http.Header)
 	req.Headers.Set(handoffHeader, "true")
-	run, err = prepareAgyExecution(req)
+	run, err = prepareExecution(req)
 	if err != nil || run.opts.ConversationID != "" || !strings.Contains(run.prompt, "Earlier question") || !strings.Contains(run.prompt, "Earlier answer") || !strings.Contains(run.prompt, "Next turn") {
 		t.Fatalf("handoff should clear the native ID and keep the transcript: %+v, %v", run, err)
 	}
 	req.AuthMetadata["home"] = owner
-	if _, err := prepareAgyExecution(req); asPluginError(err).HTTPStatus != http.StatusConflict {
+	if _, err := prepareExecution(req); asPluginError(err).HTTPStatus != http.StatusConflict {
 		t.Fatalf("executor must not hand off to the original home: %v", err)
 	}
 	req.AuthMetadata["home"] = alternate
 	req.Payload = []byte(`{"conversation_id":"` + id + `","messages":[{"role":"user","content":"Next turn"}]}`)
-	if _, err := prepareAgyExecution(req); asPluginError(err).HTTPStatus != http.StatusBadRequest {
+	if _, err := prepareExecution(req); asPluginError(err).HTTPStatus != http.StatusBadRequest {
 		t.Fatalf("handoff without past context must fail: %v", err)
 	}
 	req.Payload = []byte(`{"conversation_id":"` + id + `","agy_replay_summary":"Prior chat summary","messages":[{"role":"user","content":"Next turn"}]}`)
-	run, err = prepareAgyExecution(req)
+	run, err = prepareExecution(req)
 	if err != nil || run.opts.ConversationID != "" || !strings.Contains(run.prompt, "Prior chat summary") {
 		t.Fatalf("handoff may replay a supplied summary: %+v, %v", run, err)
 	}
