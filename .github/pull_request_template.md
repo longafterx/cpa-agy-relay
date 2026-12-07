@@ -1,6 +1,8 @@
-## Summary
+<!-- agy-summary:start -->
+<!-- GitHub Actions will insert the Chinese and English highlights here. -->
+<!-- agy-summary:end -->
 
-Describe the change and the problem it solves.
+<!-- 在此补充背景或升级说明。Add context or migration notes here. -->
 
 ## Testing
 

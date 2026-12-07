@@ -1,0 +1,60 @@
+name: Bilingual change summary
+description: Summarize a Git range in Chinese and English on the local CPU.
+inputs:
+  base:
+    description: Parent revision (empty for the first release)
+    required: false
+    default: ''
+  head:
+    description: Revision being summarized
+    required: true
+  title:
+    description: Pull request title or release tag
+    required: true
+outputs:
+  markdown:
+    description: Bilingual GitHub Markdown
+    value: ${{ steps.notes.outputs.markdown }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v5
+      id: weights
+      with:
+        path: ${{ runner.temp }}/agy-summary/qwen.gguf
+        key: agy-qwen3-4b-instruct-2507-85e4a5b7
+    - name: Load the local model
+      shell: bash
+      env:
+        MODEL_SHA: 85e4a5b7b8ef0e48af0e8658f5aaab9c2324c76c1641493f4d1e25fce54b18b9
+        CACHE_HIT: ${{ steps.weights.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/agy-summary"
+        cd "$RUNNER_TEMP/agy-summary"
+        if [[ "$CACHE_HIT" != true ]]; then
+          curl -fsSL --retry 3 -o qwen.gguf "https://registry.ollama.ai/v2/library/qwen3/blobs/sha256:$MODEL_SHA"
+        fi
+        echo "$MODEL_SHA  qwen.gguf" | sha256sum -c -
+        curl -fsSL --retry 3 -o llama.tgz https://github.com/ggml-org/llama.cpp/releases/download/b13042/llama-b13042-bin-ubuntu-x64.tar.gz
+        echo "1eaa3df9e3d090040487660e149910f73cadd24a3ec8cc80f95899e55441c536  llama.tgz" | sha256sum -c -
+        tar -xzf llama.tgz --strip-components=1
+    - name: Generate highlights
+      id: notes
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        HEAD_REV: ${{ inputs.head }}
+        TITLE: ${{ inputs.title }}
+      run: |
+        set -euo pipefail
+        model_dir="$RUNNER_TEMP/agy-summary"
+        "$model_dir/llama-server" -m "$model_dir/qwen.gguf" --host 127.0.0.1 --port 18765 -ngl 0 -c 8192 -np 1 > "$model_dir/server.log" 2>&1 &
+        pid=$!
+        trap 'kill "$pid" 2>/dev/null || true' EXIT
+        for attempt in {1..90}; do
+          if curl --silent --fail http://127.0.0.1:18765/health >/dev/null; then break; fi
+          if ! kill -0 "$pid" || [[ $attempt == 90 ]]; then cat "$model_dir/server.log"; exit 1; fi
+          sleep 1
+        done
+        python3 scripts/release_notes.py --base "$BASE" --head "$HEAD_REV" --title "$TITLE"

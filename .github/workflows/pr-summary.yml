@@ -1,0 +1,68 @@
+name: Pull request summary
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-summary-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  summary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Run only base-branch scripts. Read the proposed commit as Git data.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find the pull request's changes
+        id: range
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REV: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          if [[ $(git rev-parse FETCH_HEAD) != "$HEAD_REV" ]]; then exit 0; fi
+          base=$(git merge-base HEAD "$HEAD_REV")
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - name: Summarize the pull request
+        id: notes
+        if: steps.range.outputs.base != ''
+        uses: ./.github/actions/change-summary
+        with:
+          base: ${{ steps.range.outputs.base }}
+          head: ${{ github.event.pull_request.head.sha }}
+          title: ${{ github.event.pull_request.title }}
+      - name: Update the summary in the PR description
+        if: steps.range.outputs.base != ''
+        uses: actions/github-script@v8
+        env:
+          HIGHLIGHTS: ${{ steps.notes.outputs.markdown }}
+        with:
+          script: |
+            const key = { ...context.repo, pull_number: context.payload.pull_request.number };
+            const { data: pr } = await github.rest.pulls.get(key);
+            if (pr.state !== 'open' || pr.head.sha !== context.payload.pull_request.head.sha) return;
+            const start = '<!-- agy-summary:start -->';
+            const end = '<!-- agy-summary:end -->';
+            const block = [start, process.env.HIGHLIGHTS, end].join('\n');
+            const body = pr.body || '';
+            const from = body.indexOf(start);
+            const to = body.indexOf(end);
+            let updated;
+            if (from < 0 && to < 0) {
+              updated = block + (body ? '\n\n' + body : '');
+            } else if (from >= 0 && to > from) {
+              updated = body.slice(0, from) + block + body.slice(to + end.length);
+            } else {
+              throw new Error('Incomplete summary markers in the PR description.');
+            }
+            if (body !== updated) await github.rest.pulls.update({ ...key, body: updated });

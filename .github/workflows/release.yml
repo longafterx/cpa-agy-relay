@@ -114,10 +114,27 @@ jobs:
     name: Release
     needs: build
     runs-on: ubuntu-latest
+    outputs:
+      highlights: ${{ steps.summary.outputs.markdown }}
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find the previous release tag
+        id: range
+        run: |
+          base=$(git describe --tags --match 'v[0-9]*' --exclude "$GITHUB_REF_NAME" --abbrev=0 HEAD 2>/dev/null || true)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - name: Summarize this release
+        id: summary
+        uses: ./.github/actions/change-summary
+        with:
+          base: ${{ steps.range.outputs.base }}
+          head: HEAD
+          title: ${{ github.ref_name }}
       - uses: actions/download-artifact@v8
         with:
           pattern: artifacts-*
@@ -127,6 +144,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          HIGHLIGHTS: ${{ steps.summary.outputs.markdown }}
         run: |
           set -euo pipefail
           cd dist
@@ -134,11 +152,7 @@ jobs:
           echo "Generated checksums.txt:"
           cat checksums.txt
           cd ..
-          awk -v header="## [${GITHUB_REF_NAME#v}]" '
-            index($0, header) == 1 { printing = 1; next }
-            printing && /^## / { exit }
-            printing { print }
-          ' CHANGELOG.md > dist/release-notes.md
+          printf '%s\n' "$HIGHLIGHTS" > dist/release-notes.md
           gh release create "${GITHUB_REF_NAME}" \
             dist/*.zip \
             dist/checksums.txt \
@@ -194,10 +208,10 @@ jobs:
             exit 0
           fi
 
-          release=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName,url,assets)
+          release=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName,url,assets)
           tag=$(jq -er '.tagName' <<< "$release")
           if [[ ! $tag =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
-            echo "::error::The latest stable release must have a dotted numeric tag for the store."
+            echo "::error::The release must have a dotted numeric tag for the store."
             exit 1
           fi
           archive="${PLUGIN_ID}_${tag#v}_linux_amd64.zip"
@@ -250,9 +264,13 @@ jobs:
           commit-message: Sync the AgyRelay store listing
           title: Sync AgyRelay store listing (cpa-agy-relay)
           body: |
-            This PR syncs the official store entry with the listing maintained in the AgyRelay repository.
+            此 PR 同步 AgyRelay 的官方商店条目。下面是关联版本的主要改动。
+
+            This PR syncs the AgyRelay store listing. The highlights below describe the linked plugin release.
+
+            ${{ needs.release.outputs.highlights }}
 
             - [Plugin repository](https://github.com/longafterx/cpa-agy-relay)
-            - [Latest release ${{ steps.listing.outputs.tag }}](${{ steps.listing.outputs.release_url }})
+            - [Release ${{ steps.listing.outputs.tag }}](${{ steps.listing.outputs.release_url }})
             - [Linux amd64 package](https://github.com/longafterx/cpa-agy-relay/releases/download/${{ steps.listing.outputs.tag }}/${{ steps.listing.outputs.archive }})
             - [SHA-256 checksums](https://github.com/longafterx/cpa-agy-relay/releases/download/${{ steps.listing.outputs.tag }}/checksums.txt)

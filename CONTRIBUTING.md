@@ -35,6 +35,10 @@ Tests must not require a real Antigravity account. Keep unit and ABI tests deter
 
 ## Pull requests
 
+Opening a PR, reopening it, or pushing more commits triggers a workflow that summarizes the PR in Simplified Chinese and English. It reads the commit messages and diff from the merge base to the PR head. Put any author notes outside the `agy-summary` markers so they survive the next update.
+
+创建、重新打开 PR 或推送新提交后，工作流会在 PR 正文写入中英文主要改动。手写的背景、升级步骤和测试结果放在自动摘要标记之外即可保留。
+
 Keep PRs focused. Explain:
 
 - what problem is being solved;
@@ -46,6 +50,10 @@ Keep PRs focused. Explain:
 Do not commit generated `.so`, `.dylib`, `.dll`, or `.h` build outputs.
 
 ## Releasing and submitting to the CPA store
+
+The Release workflow generates bilingual highlights from commits, changelog additions, and the diff since the previous reachable version tag. The first release uses the tagged history. GitHub displays the highlights above its generated PR and contributor notes. An automated store PR reuses the same highlights for the corresponding tag.
+
+打 tag 后，Release 页面会先展示中文和英文的主要改动，再展示 GitHub 生成的 PR 和贡献者记录。商店收录或更新 PR 复用该版本的摘要。两种摘要都由 GitHub runner 在本机用 llama.cpp 运行 Qwen3-4B-Instruct-2507 生成。首次运行下载约 2.5 GB 模型权重，后续可复用 Actions 缓存，无需模型 API 密钥。
 
 Pushing a tag such as `v0.1.0` runs the Release workflow. After it publishes the platform ZIPs and `checksums.txt`, a separate job opens a PR against the [official CPA registry](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store) to add AgyRelay or sync its descriptions, homepage, and tags from `scripts/prepare_store_listing.py`. The store maintainers review and merge the PR. CPA discovers new plugin versions from GitHub Releases automatically.
 
