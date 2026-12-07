@@ -81,7 +81,7 @@ func (r agyResult) visibleText() string {
 	if len(r.toolCalls) == 0 || r.nativeMCP {
 		return r.Response
 	}
-	if i := strings.Index(r.Response, "```tool_calls"); i > 0 && toolcall.ClassifyPrefix(r.Response) == toolcall.PrefixNone {
+	if i := toolcall.FenceStart(r.Response); i > 0 && toolcall.ClassifyPrefix(r.Response) == toolcall.PrefixNone {
 		return r.Response[:i]
 	}
 	return ""

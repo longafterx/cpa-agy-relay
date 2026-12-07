@@ -110,32 +110,47 @@ func payloadAfterFence(text string, start int) string {
 	return ""
 }
 
-// fencedToolCallPayloads returns fenced candidates in priority order: a leading
-// ```json fence first, then a ```tool_calls block. A ```tool_calls marker inside
-// a string argument of the leading payload would otherwise become the start
-// point, while a leading example block followed by a genuine tool_calls fence
-// still gets its call recovered by the second candidate.
-func fencedToolCallPayloads(text string) []string {
-	var out []string
-	add := func(payload string) {
-		payload = strings.TrimSpace(payload)
-		if payload == "" {
-			return
+const toolFence = "```tool_calls"
+
+// FenceStart locates a tool_calls opening line outside other Markdown code blocks.
+// Inline examples and backticks inside JSON string arguments are ordinary text.
+func FenceStart(text string) int {
+	if !strings.Contains(text, toolFence) {
+		return -1
+	}
+	var enclosing string
+	for pos := 0; pos < len(text); {
+		line, _, _ := strings.Cut(text[pos:], "\n")
+		trimmed := strings.TrimSpace(line)
+		if enclosing == "" && trimmed == toolFence {
+			return pos + strings.Index(line, toolFence)
 		}
-		for _, existing := range out {
-			if existing == payload {
-				return
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			n := len(trimmed) - len(strings.TrimLeft(trimmed, trimmed[:1]))
+			if enclosing == "" {
+				enclosing = trimmed[:n]
+			} else if strings.HasPrefix(trimmed, enclosing) && n == len(trimmed) {
+				enclosing = ""
 			}
 		}
-		out = append(out, payload)
+		pos += len(line) + 1
 	}
-	if strings.HasPrefix(text, "```json") {
-		add(payloadAfterFence(text, len("```json")))
+	return -1
+}
+
+func explicitPayload(text string, start int) (string, error) {
+	_, body, _ := strings.Cut(text[start:], "\n")
+	for pos := 0; pos < len(body); {
+		line, rest, _ := strings.Cut(body[pos:], "\n")
+		if strings.TrimSpace(line) == "```" {
+			if FenceStart(rest) >= 0 {
+				return "", fmt.Errorf("expected a single tool_calls block for the whole batch")
+			}
+			return body[:pos], nil
+		}
+		pos += len(line) + 1
 	}
-	if idx := strings.Index(text, "```tool_calls"); idx >= 0 {
-		add(payloadAfterFence(text, idx+len("```tool_calls")))
-	}
-	return out
+	return "", fmt.Errorf("tool_calls block has no closing fence")
 }
 
 // CompactJSON removes insignificant whitespace from valid JSON so multi-line
@@ -172,15 +187,6 @@ func NormalizeArguments(raw json.RawMessage) string {
 		return CompactJSON(trimmed)
 	}
 	return trimmed
-}
-
-func hasNamedToolCandidate(candidates []toolCallCandidate) bool {
-	for _, c := range candidates {
-		if strings.TrimSpace(c.Name) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // toolNameAliases maps the human names models reach for onto the tool names
@@ -256,53 +262,64 @@ func resolveToolName(name string, declared []string) string {
 	return trimmed
 }
 
-// Parse extracts calls and matches their names to the tools declared by the client.
-// When allowBare is true, Parse also accepts a JSON call outside a Markdown fence.
-func Parse(response string, declared []string, allowBare bool) ([]Call, bool) {
+// Parse returns an error for a malformed, explicitly marked tool batch. Unmarked
+// answers can contain arbitrary JSON examples, so a non-call there is ordinary text.
+func Parse(response string, declared []string, allowBare bool) ([]Call, error) {
+	if start := FenceStart(response); start >= 0 {
+		payload, err := explicitPayload(response, start)
+		if err != nil {
+			return nil, err
+		}
+		return decodeCalls(payload, declared)
+	}
 	trimmed := strings.TrimSpace(response)
-
-	// Candidates are tried in order. A bare payload leads when tools were declared
-	// and the response opens with a JSON container: its arguments may contain a
-	// fence marker ("echo ```json"), which would otherwise be mistaken for the
-	// payload terminator. The fenced form stays as fallback so a fenced block after
-	// prose is still recovered.
-	var blocks []string
-	if allowBare && (strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{")) {
+	var block string
+	switch {
+	case allowBare && (strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{")):
 		if end := jsonValueEnd(trimmed, 0); end > 0 {
-			blocks = append(blocks, strings.TrimSpace(trimmed[:end]))
-		} else {
-			blocks = append(blocks, trimmed)
+			block = trimmed[:end]
 		}
+	case strings.HasPrefix(trimmed, "```json"):
+		block = payloadAfterFence(trimmed, len("```json"))
+	case strings.HasPrefix(trimmed, toolFence+" "):
+		// Compatibility with a compact, single-line fence.
+		block = payloadAfterFence(trimmed, len(toolFence))
 	}
-	blocks = append(blocks, fencedToolCallPayloads(trimmed)...)
+	if block == "" {
+		return nil, nil
+	}
+	calls, _ := decodeCalls(block, declared)
+	return calls, nil
+}
 
+func decodeCalls(payload string, declared []string) ([]Call, error) {
+	raw := []byte(strings.TrimSpace(payload))
 	var candidates []toolCallCandidate
-	for _, block := range blocks {
-		if block == "" {
-			continue
-		}
-		var arr []toolCallCandidate
-		if err := json.Unmarshal([]byte(block), &arr); err == nil && hasNamedToolCandidate(arr) {
-			candidates = arr
-			break
-		}
-		var single toolCallCandidate
-		if errSingle := json.Unmarshal([]byte(block), &single); errSingle == nil && strings.TrimSpace(single.Name) != "" {
-			candidates = []toolCallCandidate{single}
-			break
-		}
+	var err error
+	if len(raw) > 0 && raw[0] == '{' {
+		candidates = make([]toolCallCandidate, 1)
+		err = json.Unmarshal(raw, &candidates[0])
+	} else {
+		err = json.Unmarshal(raw, &candidates)
 	}
-
+	if err != nil {
+		if syntax, ok := err.(*json.SyntaxError); ok {
+			return nil, fmt.Errorf("invalid tool_calls JSON at byte %d: %w", syntax.Offset, err)
+		}
+		return nil, fmt.Errorf("expected tool_calls entries with a string name and object arguments")
+	}
 	if len(candidates) == 0 {
-		return nil, false
+		return nil, fmt.Errorf("empty tool_calls batch")
 	}
-
-	var calls []Call
+	calls := make([]Call, 0, len(candidates))
 	for i, c := range candidates {
 		if strings.TrimSpace(c.Name) == "" {
-			continue
+			return nil, fmt.Errorf("tool_calls entry %d has no name", i+1)
 		}
 		args := NormalizeArguments(c.Arguments)
+		if !strings.HasPrefix(args, "{") {
+			return nil, fmt.Errorf("tool_calls entry %d arguments must be a JSON object", i+1)
+		}
 		calls = append(calls, Call{
 			Index: i,
 			ID:    fmt.Sprintf("call_%s_%d", newCallID(), i),
@@ -313,11 +330,7 @@ func Parse(response string, declared []string, allowBare bool) ([]Call, bool) {
 			},
 		})
 	}
-
-	if len(calls) == 0 {
-		return nil, false
-	}
-	return calls, true
+	return calls, nil
 }
 
 func newCallID() string {

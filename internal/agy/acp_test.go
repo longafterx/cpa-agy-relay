@@ -52,7 +52,13 @@ while IFS= read -r line; do
       printf '%s\n' "$line" >> "$ACP_PROMPT_LOG"
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
       reply=$(printf '"acp ok (%s)"' "$sid")
+      stop=${ACP_TEST_STOP_REASON:-end_turn}
       if [ -n "$ACP_TEST_REPLY_FILE" ]; then reply=$(cat "$ACP_TEST_REPLY_FILE"); fi
+      if [ -n "$ACP_TEST_SECOND_REPLY_FILE" ] && [ "$sid" = "$previous_sid" ]; then
+        reply=$(cat "$ACP_TEST_SECOND_REPLY_FILE")
+        stop=${ACP_TEST_SECOND_STOP_REASON:-end_turn}
+      fi
+      previous_sid="$sid"
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "$sid" "$reply"
       case "$line" in
         *'This message continues in the next one.'*)
@@ -60,7 +66,7 @@ while IFS= read -r line; do
           continue
           ;;
       esac
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":4,"cachedReadTokens":5,"thoughtTokens":1}}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"%s","usage":{"inputTokens":10,"outputTokens":4,"cachedReadTokens":5,"thoughtTokens":1}}}\n' "$id" "$stop"
       ;;
     session/cancel)
       if [ -n "$seed_id" ]; then

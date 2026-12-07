@@ -8,9 +8,9 @@ import (
 
 func TestExtractToolCalls(t *testing.T) {
 	textWithFence := "Here is the tool call:\n```tool_calls\n[\n  {\n    \"name\": \"calc\",\n    \"arguments\": {\"expr\": \"2+2\"}\n  }\n]\n```"
-	calls, ok := Parse(textWithFence, nil, true)
-	if !ok || len(calls) != 1 {
-		t.Fatalf("failed to extract fenced tool calls: ok=%v, len=%d", ok, len(calls))
+	calls, err := Parse(textWithFence, nil, true)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("failed to extract fenced tool calls: err=%v, len=%d", err, len(calls))
 	}
 	if calls[0].Function.Name != "calc" {
 		t.Fatalf("call name = %q, want 'calc'", calls[0].Function.Name)
@@ -27,9 +27,9 @@ func TestExtractToolCallsWithEmbeddedFences(t *testing.T) {
 		"      \"agent\": \"worker\",\n" +
 		"      \"task\": \"Please do this:\\n```bash\\nmake test\\n```\\nAnd also ```json\\n{\\\"a\\\":1}\\n```\\nthanks\"\n" +
 		"    }\n  }\n]\n```"
-	calls, ok := Parse(response, nil, true)
-	if !ok || len(calls) != 1 {
-		t.Fatalf("expected one recovered tool call, got ok=%v len=%d", ok, len(calls))
+	calls, err := Parse(response, nil, true)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("expected one recovered tool call, got err=%v len=%d", err, len(calls))
 	}
 	var args map[string]any
 	if err := json.Unmarshal([]byte(calls[0].Function.Arguments), &args); err != nil {
@@ -41,9 +41,9 @@ func TestExtractToolCallsWithEmbeddedFences(t *testing.T) {
 }
 
 func TestExtractToolCallsUnquotesStringArguments(t *testing.T) {
-	calls, ok := Parse("```tool_calls\n[{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}]\n```", nil, true)
-	if !ok || len(calls) != 1 {
-		t.Fatalf("ok=%v len=%d", ok, len(calls))
+	calls, err := Parse("```tool_calls\n[{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}]\n```", nil, true)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("err=%v len=%d", err, len(calls))
 	}
 	var args map[string]any
 	if err := json.Unmarshal([]byte(calls[0].Function.Arguments), &args); err != nil {
@@ -55,13 +55,13 @@ func TestExtractToolCallsUnquotesStringArguments(t *testing.T) {
 }
 
 func TestExtractToolCallsUnfencedWithTrailingProse(t *testing.T) {
-	calls, ok := Parse("[{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}]\n\n以上是调用说明。", nil, true)
-	if !ok || len(calls) != 1 {
-		t.Fatalf("bare payload with trailing prose was not recovered: ok=%v len=%d", ok, len(calls))
+	calls, err := Parse("[{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}]\n\n以上是调用说明。", nil, true)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("bare payload with trailing prose was not recovered: err=%v len=%d", err, len(calls))
 	}
 
 	// Without declared tools a bare JSON body is ordinary text, not a tool call.
-	if _, ok := Parse("[{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}]", nil, false); ok {
+	if calls, err := Parse("[{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}]", nil, false); err != nil || len(calls) != 0 {
 		t.Fatalf("bare JSON must not become a tool call when no tools were declared")
 	}
 }
@@ -111,23 +111,23 @@ func TestDeclaredToolNames(t *testing.T) {
 // a tool call just because the tools were declared.
 func TestFencedJSONOnlyCountsAtTheStart(t *testing.T) {
 	response := "Here is an example payload your API accepts:\n\n```json\n{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}\n```\n\nThat is all."
-	if calls, ok := Parse(response, nil, true); ok {
+	if calls, err := Parse(response, nil, true); err != nil || len(calls) != 0 {
 		t.Fatalf("embedded example block became a tool call: %+v", calls)
 	}
 
 	// The same payload at the start of the response is still accepted.
 	payload := "```json\n[{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}]\n```"
-	calls, ok := Parse(payload, nil, true)
-	if !ok || len(calls) != 1 || calls[0].Function.Name != "bash" {
-		t.Fatalf("leading ```json payload was not accepted: ok=%v calls=%v", ok, calls)
+	calls, err := Parse(payload, nil, true)
+	if err != nil || len(calls) != 1 || calls[0].Function.Name != "bash" {
+		t.Fatalf("leading ```json payload was not accepted: err=%v calls=%v", err, calls)
 	}
 }
 
 // ```tool_calls may still be preceded by prose.
 func TestToolCallsFenceAllowsLeadingProse(t *testing.T) {
-	calls, ok := Parse("Here is the call:\n\n```tool_calls\n[{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}]\n```", nil, true)
-	if !ok || len(calls) != 1 {
-		t.Fatalf("leading prose before the fence broke extraction: ok=%v", ok)
+	calls, err := Parse("Here is the call:\n\n```tool_calls\n[{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}]\n```", nil, true)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("leading prose before the fence broke extraction: err=%v", err)
 	}
 }
 
@@ -135,10 +135,10 @@ func TestToolCallsFenceAllowsLeadingProse(t *testing.T) {
 // past the closing fence into the prose that follows it.
 func TestFencedPayloadDoesNotLeakPastTheClosingFence(t *testing.T) {
 	response := "```json\nnull\n```\nExample: {\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}"
-	if calls, ok := Parse(response, nil, false); ok {
+	if calls, err := Parse(response, nil, false); err != nil || len(calls) != 0 {
 		t.Fatalf("prose after the closing fence became a tool call: %+v", calls)
 	}
-	if calls, ok := Parse(response, nil, true); ok {
+	if calls, err := Parse(response, nil, true); err != nil || len(calls) != 0 {
 		t.Fatalf("prose after the closing fence became a tool call: %+v", calls)
 	}
 }
@@ -147,9 +147,9 @@ func TestFencedPayloadDoesNotLeakPastTheClosingFence(t *testing.T) {
 // search would otherwise pick that marker up first.
 func TestBarePayloadWithFenceMarkerInArguments(t *testing.T) {
 	response := "[{\"name\":\"bash\",\"arguments\":{\"command\":\"echo ```json {}\"}}]"
-	calls, ok := Parse(response, nil, true)
-	if !ok || len(calls) != 1 {
-		t.Fatalf("bare payload with a fence marker in its arguments was dropped: ok=%v", ok)
+	calls, err := Parse(response, nil, true)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("bare payload with a fence marker in its arguments was dropped: err=%v", err)
 	}
 	if calls[0].Function.Name != "bash" {
 		t.Fatalf("name = %q, want bash", calls[0].Function.Name)
@@ -172,9 +172,9 @@ func TestBareCandidateFailureFallsBackToFence(t *testing.T) {
 		"[{\"name\":\"   \"}]\n\n```tool_calls\n[{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}]\n```",
 	}
 	for _, response := range cases {
-		calls, ok := Parse(response, nil, true)
-		if !ok || len(calls) != 1 || calls[0].Function.Name != "bash" {
-			t.Fatalf("fenced fallback lost for %q: ok=%v calls=%v", response, ok, calls)
+		calls, err := Parse(response, nil, true)
+		if err != nil || len(calls) != 1 || calls[0].Function.Name != "bash" {
+			t.Fatalf("fenced fallback lost for %q: err=%v calls=%v", response, err, calls)
 		}
 	}
 }
@@ -183,9 +183,9 @@ func TestBareCandidateFailureFallsBackToFence(t *testing.T) {
 // must not become the start point.
 func TestLeadingJSONFenceWithToolCallsMarkerInArguments(t *testing.T) {
 	response := "```json\n[{\"name\":\"bash\",\"arguments\":{\"command\":\"echo ```tool_calls {}\"}}]\n```"
-	calls, ok := Parse(response, nil, false)
-	if !ok || len(calls) != 1 {
-		t.Fatalf("leading json payload with a marker in its arguments was dropped: ok=%v", ok)
+	calls, err := Parse(response, nil, false)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("leading json payload with a marker in its arguments was dropped: err=%v", err)
 	}
 	var args map[string]any
 	if err := json.Unmarshal([]byte(calls[0].Function.Arguments), &args); err != nil {
@@ -199,9 +199,9 @@ func TestLeadingJSONFenceWithToolCallsMarkerInArguments(t *testing.T) {
 // A leading example block followed by a genuine tool_calls fence still resolves.
 func TestLeadingJSONExampleThenRealToolCallsFence(t *testing.T) {
 	response := "```json\n{\"note\":\"example only\"}\n```\n\nHere is the call:\n\n```tool_calls\n[{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}]\n```"
-	calls, ok := Parse(response, nil, false)
-	if !ok || len(calls) != 1 || calls[0].Function.Name != "bash" {
-		t.Fatalf("genuine fence after a leading example block was lost: ok=%v calls=%v", ok, calls)
+	calls, err := Parse(response, nil, false)
+	if err != nil || len(calls) != 1 || calls[0].Function.Name != "bash" {
+		t.Fatalf("genuine fence after a leading example block was lost: err=%v calls=%v", err, calls)
 	}
 }
 
@@ -249,6 +249,38 @@ func TestToolCallPrefixState(t *testing.T) {
 	for text, want := range tests {
 		if got := ClassifyPrefix(text); got != want {
 			t.Errorf("ClassifyPrefix(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+func TestExplicitBatchIsAtomic(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"escape", `[{"name":"first"},{"name":"second","arguments":{"text":"Ada\'s"}}]`},
+		{"missing name", `[{"name":"first"},{"arguments":{}}]`},
+		{"invalid arguments", `[{"name":"first"},{"name":"second","arguments":"not an object"}]`},
+		{"trailing data", `[{"name":"first"}] garbage`},
+		{"missing close", `[{"name":"first"}]`},
+		{"separate batches", "[{\"name\":\"first\"}]\n```\n```tool_calls\n[{\"name\":\"second\"}]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block := "about to call\n```tool_calls\n" + tc.body
+			if tc.name != "missing close" {
+				block += "\n```"
+			}
+			if calls, err := Parse(block, nil, true); err == nil || len(calls) != 0 {
+				t.Fatalf("got calls=%v err=%v", calls, err)
+			}
+		})
+	}
+}
+
+func TestToolFenceInDocumentationIsText(t *testing.T) {
+	for _, text := range []string{
+		"the marker ```tool_calls denotes a call: [{\"name\":\"lookup\"}]",
+		"Example:\n````markdown\n```tool_calls\n[{\"name\":\"lookup\"}]\n```\n````",
+	} {
+		if calls, err := Parse(text, nil, true); err != nil || len(calls) != 0 {
+			t.Fatalf("documentation parsed as calls=%v err=%v", calls, err)
 		}
 	}
 }

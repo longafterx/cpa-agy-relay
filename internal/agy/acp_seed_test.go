@@ -58,7 +58,7 @@ func TestSeededACPFullAndFollowUp(t *testing.T) {
 			t.Fatalf("unexpected reuse on turn %d", round)
 		}
 		var deltas strings.Builder
-		result, conv, err := runACP(context.Background(), plan, func(s string) error {
+		result, err := runACP(context.Background(), plan, func(s string) error {
 			deltas.WriteString(s)
 			return nil
 		}, nil, nil)
@@ -66,15 +66,14 @@ func TestSeededACPFullAndFollowUp(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if round == 1 && conv.sessionID != lastSID {
+		if round == 1 && result.ConversationID != lastSID {
 			t.Fatal("follow-up changed sessions")
 		}
-		lastSID = conv.sessionID
-		want := "acp ok (" + conv.sessionID + ")"
+		lastSID = result.ConversationID
+		want := "acp ok (" + result.ConversationID + ")"
 		if result.Response != want || deltas.String() != want {
 			t.Fatalf("unexpected client-visible output on turn %d", round)
 		}
-		plan.retainConv(conv, result.Response, nil, false)
 		body.Messages = append(body.Messages, chatMessage{Role: "assistant", Content: mustRawText(t, result.Response)}, chatMessage{Role: "user", Content: mustRawText(t, msg)})
 	}
 	lines, err := os.ReadFile(promptLog)

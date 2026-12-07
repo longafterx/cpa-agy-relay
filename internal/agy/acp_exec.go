@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -209,11 +208,7 @@ func executeNonStreamACP(req Request, cfg Config, opts agyOptions) (agyResult, e
 			err = plan.chatReq.validateAnswer(result)
 		}
 	} else {
-		var conv *acpConv
-		result, conv, err = runACP(context.Background(), plan, nil, nil, nil)
-		if err == nil {
-			err = plan.finishPrompt(conv, &result)
-		}
+		result, err = runACP(context.Background(), plan, nil, nil, nil)
 	}
 	if err != nil {
 		plan.cancelCalls(req, result)
@@ -239,7 +234,6 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 	out := newResponseStream(req, "")
 	start := func() { out.startKeepalive(streamKeepaliveInterval(cfg), func(error) { cancel() }) }
 	var result agyResult
-	var conv *acpConv
 	chat := plan.chatReq
 	var onText func(string) error
 	if !chat.jsonOutput && chat.maxOutput == 0 && !chat.requiredTool {
@@ -257,10 +251,7 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 			// hold that suffix until the complete response can be classified.
 			onText = promptTextDeltas(out.text)
 		}
-		result, conv, err = runACP(ctx, plan, onText, start, func() bool { return !out.hasSent() })
-		if err == nil {
-			err = plan.finishPrompt(conv, &result)
-		}
+		result, err = runACP(ctx, plan, onText, start, func() bool { return !out.hasSent() })
 	}
 	out.stopKeepalive()
 	if sendErr := out.keepaliveFailure(); sendErr != nil {
@@ -309,28 +300,6 @@ func promptTextDeltas(send func(string) error) func(string) error {
 		pending = pending[n:]
 		return send(text)
 	}
-}
-
-func (p *acpPlan) finishPrompt(conv *acpConv, r *agyResult) error {
-	names := toolcall.NamesFromSpecs(p.chatReq.Tools)
-	if len(names) > 0 && !r.incomplete {
-		r.toolCalls, _ = toolcall.Parse(r.Response, names, true)
-	}
-	err := p.chatReq.validateAnswer(*r)
-	for _, call := range r.toolCalls {
-		if !slices.Contains(names, call.Function.Name) {
-			err = NewError(CodeRequestScoped, "agy returned an undeclared tool call", 502)
-			break
-		}
-	}
-	if err != nil {
-		if conv != nil {
-			conv.client.closeSession(conv.sessionID)
-		}
-		return err
-	}
-	p.retainConv(conv, r.visibleText(), r.toolCalls, len(r.toolCalls) > 0)
-	return nil
 }
 
 // safeGo runs fn on a goroutine that can never take the CLIProxyAPI process down with a panic.

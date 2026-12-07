@@ -662,7 +662,7 @@ func acpUsageToAgy(raw json.RawMessage) agyUsage {
 
 // runACP executes one prompt on the resident agy for cfg's account. onDelta, when set, receives
 // assistant text as it streams; returning an error from it cancels the ACP turn.
-func runACP(parentCtx context.Context, plan *acpPlan, onDelta func(string) error, onPromptStart func(), canRetry func() bool) (agyResult, *acpConv, error) {
+func runACP(parentCtx context.Context, plan *acpPlan, onDelta func(string) error, onPromptStart func(), canRetry func() bool) (agyResult, error) {
 	cfg, opts := plan.cfg, plan.opts
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -685,10 +685,10 @@ func runACP(parentCtx context.Context, plan *acpPlan, onDelta func(string) error
 	} else {
 		var err error
 		if blocks, err = plan.ensureFull(); err != nil {
-			return agyResult{}, nil, err
+			return agyResult{}, err
 		}
 	}
-	result, conv, err, retryable := runACPOnce(ctx, cfg, opts, blocks, wrapped, onPromptStart, reuse)
+	result, conv, err, retryable := runACPOnce(ctx, plan, blocks, wrapped, onPromptStart, reuse)
 	// Explicit IDs may recover a missing live session, but a transport failure after the prompt
 	// was sent has unknown delivery. Replaying that turn on the same ID could duplicate it.
 	missing := err != nil && reuse != nil && sessionGone(err)
@@ -696,11 +696,14 @@ func runACP(parentCtx context.Context, plan *acpPlan, onDelta func(string) error
 	if err != nil && safeRetry && !emitted && (canRetry == nil || canRetry()) && ctx.Err() == nil {
 		full, fullErr := plan.ensureFull()
 		if fullErr != nil {
-			return agyResult{}, nil, fullErr
+			return agyResult{}, fullErr
 		}
-		result, conv, err, _ = runACPOnce(ctx, cfg, opts, full, wrapped, onPromptStart, nil)
+		result, conv, err, _ = runACPOnce(ctx, plan, full, wrapped, onPromptStart, nil)
 	}
-	return result, conv, err
+	if err == nil {
+		plan.retainConv(conv, result.visibleText(), result.toolCalls, len(result.toolCalls) > 0)
+	}
+	return result, err
 }
 
 func sessionGone(err error) bool {
@@ -710,7 +713,8 @@ func sessionGone(err error) bool {
 
 // runACPOnce runs one turn on reuse's session, or a fresh one. A successful turn leaves the session
 // open for the caller to retain; retryable=true only when the resident died under the request.
-func runACPOnce(ctx context.Context, cfg Config, opts agyOptions, blocks []acpPromptBlock, onDelta func(string) error, onPromptStart func(), reuse *acpConv) (agyResult, *acpConv, error, bool) {
+func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onDelta func(string) error, onPromptStart func(), reuse *acpConv) (agyResult, *acpConv, error, bool) {
+	cfg, opts := plan.cfg, plan.opts
 	var c *acpClient
 	var sessionID string
 	var info acpSessionInfo
@@ -755,6 +759,9 @@ func runACPOnce(ctx context.Context, cfg Config, opts agyOptions, blocks []acpPr
 	}
 	sink := c.register(sessionID)
 	result, err, retryable := runACPTurn(ctx, c, sessionID, sink, blocks, onDelta)
+	if err == nil {
+		err = plan.finishPrompt(ctx, c, sink, &result)
+	}
 	if err != nil {
 		c.closeSession(sessionID)
 		return result, nil, err, retryable
