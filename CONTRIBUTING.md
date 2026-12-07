@@ -47,11 +47,11 @@ Do not commit generated `.so`, `.dylib`, `.dll`, or `.h` build outputs.
 
 ## Releasing and submitting to the CPA store
 
-Pushing a tag such as `v0.1.0` runs the Release workflow. After it publishes the platform ZIPs and `checksums.txt`, a separate job opens the initial listing PR against the [official CPA registry](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store). The store maintainers review and merge it. Later releases are discovered from GitHub Releases automatically.
+Pushing a tag such as `v0.1.0` runs the Release workflow. After it publishes the platform ZIPs and `checksums.txt`, a separate job opens a PR against the [official CPA registry](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store) to add AgyRelay or sync its descriptions, homepage, and tags from `scripts/prepare_store_listing.py`. The store maintainers review and merge the PR. CPA discovers new plugin versions from GitHub Releases automatically.
 
 Before the first submission, add a repository Actions secret named `PLUGIN_STORE_PR_TOKEN` under **Settings → Secrets and variables → Actions**. Use a GitHub personal access token (classic) with the `public_repo` scope from the account that should submit the PR. The job creates or reuses that account's public fork of the store. The release itself uses the repository's built-in token.
 
-The listing job skips tags outside the store's dotted numeric format, an existing listing, or an open PR from the workflow's listing branch. If submission fails after the release is published, fix the reported cause and choose **Re-run failed jobs** on that run.
+The listing job skips tags outside the store's dotted numeric format, a listing whose metadata is already up to date, or an open PR from the workflow's listing branch. If submission fails after the release is published, fix the reported cause and choose **Re-run failed jobs** on that run.
 
 ## Coding style
 

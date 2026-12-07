@@ -184,7 +184,7 @@ jobs:
           fi
           status=$(python3 scripts/prepare_store_listing.py plugin-store/registry.json)
           if [[ $status == listed ]]; then
-            echo "AgyRelay is listed. CPA discovers new versions from GitHub Releases."
+            echo "The AgyRelay listing is up to date. CPA discovers new versions from GitHub Releases."
             exit 0
           fi
           pending=$(gh pr list --repo "$STORE_REPO" --base main --head "$LISTING_BRANCH" \
@@ -247,10 +247,10 @@ jobs:
           base: main
           branch: ${{ env.LISTING_BRANCH }}
           add-paths: registry.json
-          commit-message: Add AgyRelay to the plugin registry
-          title: Add AgyRelay (cpa-agy-relay)
+          commit-message: Sync the AgyRelay store listing
+          title: Sync AgyRelay store listing (cpa-agy-relay)
           body: |
-            AgyRelay connects CLIProxyAPI to Google Antigravity through the official agy CLI. It supports account sign-in, model discovery, and client tool calls.
+            This PR syncs the official store entry with the listing maintained in the AgyRelay repository.
 
             - [Plugin repository](https://github.com/longafterx/cpa-agy-relay)
             - [Latest release ${{ steps.listing.outputs.tag }}](${{ steps.listing.outputs.release_url }})
