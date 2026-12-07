@@ -2,6 +2,8 @@
 package plugin
 
 import (
+	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,6 +16,11 @@ const (
 	schemaVersion     = 6
 	pluginDisplayName = "AgyRelay"
 )
+
+//go:embed assets/agy-relay.svg
+var logoSVG []byte
+
+var logoDataURL = "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(logoSVG)
 
 const (
 	methodPluginRegister        = "plugin.register"
@@ -506,6 +513,7 @@ func pluginRegistration() registration {
 		SchemaVersion: schemaVersion,
 		Metadata: metadata{
 			Name:             pluginDisplayName,
+			Logo:             logoDataURL,
 			Version:          agy.Version,
 			Author:           "longafterx and contributors",
 			GitHubRepository: "https://github.com/longafterx/cpa-agy-relay",

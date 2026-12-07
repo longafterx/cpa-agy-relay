@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-labelledby="title">
+  <title id="title">AgyRelay</title>
+  <defs>
+    <clipPath id="ribbon">
+      <path d="M10.5 62.5 H27.706
+               A6.35 6.35 0 0 0 33.205 59.325 L50.410 29.525
+               A20.65 20.65 0 0 1 68.294 19.2 H85.5 Q90 19.2 90 23.7
+               V29 Q90 33.5 85.5 33.5 H68.294
+               A6.35 6.35 0 0 0 62.795 36.675 L45.590 66.475
+               A20.65 20.65 0 0 1 27.706 76.8 H10.5 Q6 76.8 6 72.3
+               V67 Q6 62.5 10.5 62.5 Z"/>
+    </clipPath>
+    <linearGradient id="signal" gradientUnits="userSpaceOnUse" x1="39" y1="64" x2="53" y2="40">
+      <stop stop-color="#27B77B"/>
+      <stop offset=".48" stop-color="#20B0BE"/>
+      <stop offset="1" stop-color="#3286FF"/>
+    </linearGradient>
+    <radialGradient id="yellow" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"
+                    gradientTransform="translate(56 30) rotate(-50) scale(12 13)">
+      <stop offset=".16" stop-color="#ECC121"/>
+      <stop offset="1" stop-color="#ECC121" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="red" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"
+                    gradientTransform="translate(65 21) scale(19 15)">
+      <stop offset=".22" stop-color="#F24B50"/>
+      <stop offset="1" stop-color="#F24B50" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g clip-path="url(#ribbon)">
+    <rect width="96" height="96" fill="url(#signal)"/>
+    <rect width="96" height="96" fill="url(#yellow)"/>
+    <rect width="96" height="96" fill="url(#red)"/>
+  </g>
+</svg>

@@ -194,6 +194,10 @@ def main() -> int:
         assert result["capabilities"]["executor_model_scope"] == "oauth"
         fields = {f["Name"]: f for f in result["metadata"]["ConfigFields"]}
         assert result["metadata"]["Name"] == "AgyRelay"
+        logo_type, logo_data = result["metadata"]["Logo"].split(",", 1)
+        assert logo_type == "data:image/svg+xml;base64"
+        logo_path = pathlib.Path(__file__).resolve().parents[1] / "internal/plugin/assets/agy-relay.svg"
+        assert base64.b64decode(logo_data, validate=True) == logo_path.read_bytes()
         assert "mode" not in fields
         assert fields["max_prompt_action"]["Default"] == "split"
         assert fields["request_timeout"]["Default"] == "30m"
