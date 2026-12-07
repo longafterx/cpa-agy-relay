@@ -6,7 +6,7 @@
 
 插件保留输入项的顺序、指令、助手消息的 `phase`、函数和自定义工具、命名空间及客户端工具搜索。回传结果时沿用原来的 `call_id`。流式响应成功以 `response.completed` 结束，agy 报告达到 token 上限时以 `response.incomplete` 结束。
 
-续聊可以传完整历史或插件签发的 `conversation_id`。插件支持前台无状态生成。`previous_response_id`、仅含加密内容的推理历史及 OpenAI 托管的 `web_search`、`file_search` 会返回请求错误。默认声明托管工具的客户端需要为此提供方关闭相应工具。指定 JSON 输出格式时，插件会提示 agy 并校验结果。指定输出 token 上限时，插件会提示 agy 并检查返回的用量。这两种情况下流式文本可能要等到本轮结束才发出。
+续聊可以传完整历史或插件签发的 `conversation_id`。插件支持前台无状态生成。Codex 可以在每次请求里附带可选的 OpenAI 托管 `web_search`。插件会跳过这项声明，保留可用的客户端工具。如果请求强制使用托管网页搜索，插件返回 HTTP 400。`previous_response_id`、仅含加密内容的推理历史及托管的 `file_search` 也会返回请求错误。指定 JSON 输出格式时，插件会提示 agy 并校验结果。指定输出 token 上限时，插件会提示 agy 并检查返回的用量。这两种情况下流式文本可能要等到本轮结束才发出。
 
 模型请求统一通过 ACP（Agent Client Protocol）发送。普通请求可以复用常驻的 `agy acp` 进程，长提示词在同一个会话中分段发送。默认通过 MCP 向 `agy` 提供客户端工具。完整目录超过 54,000 字节时，该请求改用提示词传递原始工具定义。工具由客户端执行。
 

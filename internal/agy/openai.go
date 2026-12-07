@@ -74,6 +74,9 @@ func buildChatPromptWithAttachments(req turnRequest, convID, workdir string, att
 	b.WriteString(req.directive())
 	if convID == "" {
 		b.WriteString("You are answering a request forwarded through an OpenAI Responses bridge to the official Antigravity CLI.\n")
+		if req.hostedWebSearch {
+			b.WriteString("OpenAI-hosted web search is unavailable through this bridge. If the task needs it, explain that limitation.\n")
+		}
 		b.WriteString("Follow the system and developer instructions in the conversation below, then answer the latest user request. Return only the assistant response.\n")
 		if !req.nativeTools {
 			b.WriteString(bridgeReadPolicy)

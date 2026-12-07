@@ -30,6 +30,12 @@ func (t *turnRequest) addTool(raw json.RawMessage, namespace, groupDescription s
 	if err := json.Unmarshal(raw, &def); err != nil {
 		return inputError("invalid Responses tool")
 	}
+	// Codex includes hosted web search even for turns that only need client tools.
+	// Record its declaration for tool_choice without exposing it as a client call.
+	if def.Type == "web_search" && namespace == "" && !discovered {
+		t.hostedWebSearch = true
+		return nil
+	}
 	if def.Deferred && !discovered {
 		return nil
 	}
@@ -145,6 +151,7 @@ func (t *turnRequest) selectTools() error {
 		}
 	case map[string]any:
 		allowed := []string{}
+		allowsHostedSearch := false
 		if choice["type"] == "allowed_tools" {
 			mode, _ := choice["mode"].(string)
 			if mode != "required" && mode != "auto" {
@@ -155,6 +162,10 @@ func (t *turnRequest) selectTools() error {
 			list, _ := choice["tools"].([]any)
 			for _, v := range list {
 				m, _ := v.(map[string]any)
+				if m["type"] == "web_search" && t.hostedWebSearch {
+					allowsHostedSearch = true
+					continue
+				}
 				key, err := find(m)
 				if err != nil {
 					return err
@@ -162,6 +173,9 @@ func (t *turnRequest) selectTools() error {
 				allowed = append(allowed, key)
 			}
 		} else {
+			if choice["type"] == "web_search" {
+				return inputError("OpenAI-hosted web_search is unavailable through agy")
+			}
 			key, err := find(choice)
 			if err != nil {
 				return err
@@ -178,13 +192,16 @@ func (t *turnRequest) selectTools() error {
 				t.Tools = append(t.Tools, spec)
 			}
 		}
-		if len(t.Tools) == 0 {
+		if len(t.Tools) == 0 && !allowsHostedSearch {
 			return inputError("tool_choice selected no tools")
 		}
 	default:
 		return inputError("invalid Responses tool_choice")
 	}
 	if t.requiredTool && len(t.Tools) == 0 {
+		if t.hostedWebSearch {
+			return inputError("tool_choice requires a tool, but OpenAI-hosted web_search is unavailable through agy")
+		}
 		return inputError("tool_choice requires a declared tool")
 	}
 	return nil

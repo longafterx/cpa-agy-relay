@@ -27,6 +27,7 @@ type turnRequest struct {
 	parallel                  *bool
 	maxOutput                 int
 	nativeTools, requiredTool bool
+	hostedWebSearch           bool
 }
 
 type responsesInput struct {
