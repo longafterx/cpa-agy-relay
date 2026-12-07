@@ -483,9 +483,10 @@ func pluginConfigFields() []configField {
 		},
 		{
 			Name: "acp_tool_transport", Type: "enum", Default: defaults.ACPToolTransport,
-			EnumValues: []string{"prompt", "mcp"},
-			Description: "prompt includes client tool definitions in the prompt. " +
-				"mcp exposes the tools to agy through MCP and returns client results to the session.",
+			EnumValues: []string{"mcp", "prompt"},
+			Description: "mcp uses native tools when the complete catalog fits 54,000 bytes. " +
+				"Larger catalogs use prompt for that request, with all tool descriptions and schemas. " +
+				"Select prompt to always include client tool definitions in the prompt.",
 		},
 		{
 			Name: "conv_debug_file", Type: "string", Default: defaults.ConvDebugFile,

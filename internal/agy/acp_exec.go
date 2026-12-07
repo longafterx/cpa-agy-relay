@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -195,34 +196,42 @@ func buildACPBlocks(chatReq chatCompletionRequest, opts agyOptions, cfg Config) 
 }
 
 func executeNonStreamACP(req Request, cfg Config, opts agyOptions) (agyResult, error) {
-	if useNativeMCP(req, cfg, opts) {
-		return executeNativeMCP(context.Background(), req, cfg, opts, nil)
-	}
 	plan, err := planACP(req, opts, cfg)
 	if err != nil {
 		return agyResult{}, err
 	}
 	defer plan.release()
 
-	result, conv, err := runACP(context.Background(), cfg, opts, plan, nil, nil, nil)
+	if plan.nativeCatalog != nil {
+		return plan.executeNativeMCP(context.Background(), req, nil)
+	}
+	result, conv, err := runACP(context.Background(), plan, nil, nil, nil)
 	if err != nil {
 		return agyResult{}, err
 	}
-	declared := toolcall.DeclaredNames(req.Payload)
-	toolCalls, isToolCall := toolcall.Parse(result.Response, declared, len(declared) > 0)
-	plan.retainConv(conv, result.Response, toolCalls, isToolCall)
+	calls, err := plan.finishPrompt(conv, result.Response, true)
+	if err != nil {
+		return agyResult{}, err
+	}
+	result.toolCalls = calls
 	return result, nil
 }
 
 // executeStreamACP feeds ACP agent_message_chunk updates into the shared SSE stream.
 func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 	streamID := req.StreamID
-	if useNativeMCP(req, cfg, opts) {
+	plan, err := planACP(req, opts, cfg)
+	if err != nil {
+		req.output.Close(streamID, err)
+		return
+	}
+	defer plan.release()
+	if plan.nativeCatalog != nil {
 		out := newChatStream(req, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		out.startKeepalive(streamKeepaliveInterval(cfg), func(error) { cancel() })
-		result, err := executeNativeMCP(ctx, req, cfg, opts, func(text string) error { return out.emit(map[string]any{"content": text}, nil, nil) })
+		result, err := plan.executeNativeMCP(ctx, req, func(text string) error { return out.emit(map[string]any{"content": text}, nil, nil) })
 		out.stopKeepalive()
 		if err == nil {
 			err = out.keepaliveFailure()
@@ -231,26 +240,19 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 			out.closeError(err)
 			return
 		}
-		if len(result.nativeCalls) == 0 && strings.TrimSpace(result.Response) == "" {
+		if len(result.toolCalls) == 0 && strings.TrimSpace(result.Response) == "" {
 			out.closeError(emptyResponseError())
 			return
 		}
 		out.setConversationID(signedSessionID(cfg, req, result.ConversationID))
-		if err := finishACPStream(out, result.nativeCalls, req, result.Usage); err != nil {
-			for _, call := range result.nativeCalls {
+		if err := finishACPStream(out, result.toolCalls, req, result.Usage); err != nil {
+			for _, call := range result.toolCalls {
 				mcpTurns.cancelCall(call.ID, mcpScope(req, cfg, opts))
 			}
 			out.closeError(err)
 		}
 		return
 	}
-	plan, err := planACP(req, opts, cfg)
-	if err != nil {
-		req.output.Close(streamID, err)
-		return
-	}
-	defer plan.release()
-
 	out := newChatStream(req, "")
 	defer out.stopKeepalive()
 	keepaliveInterval := streamKeepaliveInterval(cfg)
@@ -269,7 +271,7 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 				toolDecisionPending = false
 			}
 		}
-		if isToolCallStream || toolDecisionPending {
+		if isToolCallStream || toolDecisionPending || plan.chatReq.requiredTool {
 			return nil
 		}
 		pending := streamed.String()[emittedLen:]
@@ -281,8 +283,6 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 	defer acpCancel()
 	result, conv, err := runACP(
 		acpCtx,
-		cfg,
-		opts,
 		plan,
 		onDelta,
 		func() { out.startKeepalive(keepaliveInterval, func(error) { acpCancel() }) },
@@ -303,10 +303,12 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 
 	out.setConversationID(signedSessionID(cfg, req, result.ConversationID))
 	fullResponse := nonEmpty(result.Response, streamed.String())
-	declared := toolcall.DeclaredNames(req.Payload)
-	toolCalls, isToolCall := toolcall.Parse(fullResponse, declared, opts.HasTools)
-	isToolCall = isToolCall && opts.HasTools
-	plan.retainConv(conv, fullResponse, toolCalls, isToolCall)
+	toolCalls, err := plan.finishPrompt(conv, fullResponse, opts.HasTools)
+	if err != nil {
+		out.closeError(err)
+		return
+	}
+	isToolCall := len(toolCalls) > 0
 	if !isToolCall && strings.TrimSpace(fullResponse) == "" {
 		out.closeError(emptyResponseError())
 		return
@@ -317,12 +319,37 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 			return
 		}
 	}
-	if !isToolCall {
-		toolCalls = nil
-	}
 	if err := finishACPStream(out, toolCalls, req, result.Usage); err != nil {
 		out.closeError(err)
 	}
+}
+
+// Preserve native tool_choice guarantees when a catalog travels in the prompt.
+func (p *acpPlan) finishPrompt(conv *acpConv, response string, acceptCalls bool) ([]toolcall.Call, error) {
+	if !acceptCalls {
+		p.retainConv(conv, response, nil, false)
+		return nil, nil
+	}
+	names := toolcall.NamesFromSpecs(p.chatReq.Tools)
+	calls, ok := toolcall.Parse(response, names, len(names) > 0)
+	if p.usesPromptFallback() {
+		var err error
+		if !ok && p.chatReq.requiredTool {
+			err = NewError(CodeRequestScoped, "agy completed without the required tool call", 502)
+		}
+		for _, call := range calls {
+			if !slices.Contains(names, call.Function.Name) {
+				err = NewError(CodeRequestScoped, "agy returned an undeclared tool call", 502)
+				break
+			}
+		}
+		if err != nil {
+			conv.client.closeSession(conv.sessionID)
+			return nil, err
+		}
+	}
+	p.retainConv(conv, response, calls, ok)
+	return calls, nil
 }
 
 func finishACPStream(out *chatStream, calls []toolcall.Call, req Request, usage agyUsage) error {

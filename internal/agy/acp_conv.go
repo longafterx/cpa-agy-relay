@@ -150,19 +150,19 @@ func dropAllConvs() {
 // acpPlan carries the prompts for a request: when a stored session matches the history, only
 // follow is built up front so historical attachment URLs are only fetched on a cache miss/replay.
 type acpPlan struct {
-	full         []acpPromptBlock
-	hasFull      bool
-	follow       []acpPromptBlock
-	reuse        *acpConv
-	scope        string
-	tools        []json.RawMessage
-	messages     []chatMessage
-	chatReq      chatCompletionRequest
-	opts         agyOptions
-	cfg          Config
-	debug        string
-	releaseClaim func()
-	mediaRefs    []string
+	nativeCatalog *mcpCatalog
+	resumeNative  bool
+	full          []acpPromptBlock
+	hasFull       bool
+	follow        []acpPromptBlock
+	reuse         *acpConv
+	scope         string
+	chatReq       chatCompletionRequest
+	opts          agyOptions
+	cfg           Config
+	debug         string
+	releaseClaim  func()
+	mediaRefs     []string
 }
 
 func (p *acpPlan) ensureFull() ([]acpPromptBlock, error) {
@@ -200,14 +200,23 @@ func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
 		return nil, err
 	}
 	plan := &acpPlan{
-		scope:    convScope(cfg, opts),
-		tools:    chatReq.Tools,
-		messages: chatReq.Messages,
-		chatReq:  chatReq,
-		opts:     opts,
-		cfg:      cfg,
-		debug:    cfg.ConvDebugFile,
+		scope:   convScope(cfg, opts),
+		chatReq: chatReq,
+		opts:    opts,
+		cfg:     cfg,
+		debug:   cfg.ConvDebugFile,
 	}
+	if cfg.ACPToolTransport == "mcp" {
+		if err := plan.routeMCP(req); err != nil {
+			plan.release()
+			return nil, err
+		}
+		// A changed native chain has already built a fresh transcript for replay.
+		if plan.nativeCatalog != nil || plan.hasFull {
+			return plan, nil
+		}
+	}
+	chatReq = plan.chatReq
 	if opts.ConversationID != "" {
 		blocks, err := plan.ensureFull()
 		if err != nil {
@@ -219,6 +228,10 @@ func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
 			plan.release()
 			return nil, err
 		}
+		if plan.reuse != nil && plan.reuse.client.skipPermissions != plan.cfg.DangerouslySkipPermissions {
+			plan.reuse.client.closeSession(plan.reuse.sessionID)
+			plan.reuse = nil
+		}
 		return plan, nil
 	}
 	last := lastAssistantIndex(chatReq.Messages)
@@ -229,23 +242,17 @@ func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
 		}
 		return plan, nil
 	}
-	key := convKey(plan.scope, plan.tools, chatReq.Messages[:last+1])
+	key := convKey(plan.scope, plan.chatReq.Tools, chatReq.Messages[:last+1])
 	conv, release, _ := claimConv(key, cfg.AccountHome, "")
 	plan.releaseClaim = release
 	convDebug(plan.debug, map[string]any{"event": "lookup", "key": key[:12], "hit": conv != nil, "n": len(chatReq.Messages),
 		"tools": len(chatReq.Tools), "scope": plan.scope, "src": req.SourceFormat, "msgs": describeMessages(chatReq.Messages[:last+1])})
 	if conv != nil {
-		var attachments []acpPromptBlock
-		text, err := buildFollowUpPrompt(chatReq.Messages[last+1:], len(chatReq.Tools) > 0, cfg.Workdir, &attachments)
-		if err == nil && cfg.MaxPromptBytes > 0 && cfg.MaxPromptAction == PromptActionError && len(text) > cfg.MaxPromptBytes {
-			releaseMediaRefs(mediaPathsFromBlocks(attachments))
-			log.Printf("cpa-agy-relay: rejecting oversized acp follow-up prompt (%d bytes > max_prompt_bytes=%d, messages=%d, tools=%d, model=%s)", len(text), cfg.MaxPromptBytes, len(chatReq.Messages)-(last+1), len(chatReq.Tools), opts.NativeModel)
-			err = promptTooLargeErrorWithContext(len(text), cfg.MaxPromptBytes, len(chatReq.Messages)-(last+1), len(chatReq.Tools))
-		}
+		blocks, paths, err := plan.followUp(conv.sessionID, last)
 		if err == nil {
 			plan.reuse = conv
-			plan.follow = append([]acpPromptBlock{{"type": "text", "text": text}}, attachments...)
-			plan.mediaRefs = append(plan.mediaRefs, mediaPathsFromBlocks(attachments)...)
+			plan.follow = blocks
+			plan.mediaRefs = append(plan.mediaRefs, paths...)
 			return plan, nil
 		}
 		restoreConv(key, conv)
@@ -256,6 +263,34 @@ func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
 		return nil, err
 	}
 	return plan, nil
+}
+
+func (p *acpPlan) usesPromptFallback() bool {
+	return p.cfg.ACPToolTransport == "mcp" && p.nativeCatalog == nil && len(p.chatReq.Tools) > 0
+}
+
+func (p *acpPlan) followUp(sessionID string, last int) ([]acpPromptBlock, []string, error) {
+	if p.usesPromptFallback() {
+		// The session holds the history. Send the current tool definitions and
+		// new messages even when reusing a session by its transcript.
+		opts := p.opts
+		opts.ConversationID = sessionID
+		return buildACPBlocks(p.chatReq, opts, p.cfg)
+	}
+	var attachments []acpPromptBlock
+	messages := p.chatReq.Messages[last+1:]
+	text, err := buildFollowUpPrompt(messages, len(p.chatReq.Tools) > 0, p.cfg.Workdir, &attachments)
+	if err != nil {
+		return nil, nil, err
+	}
+	paths := mediaPathsFromBlocks(attachments)
+	if p.cfg.MaxPromptBytes > 0 && p.cfg.MaxPromptAction == PromptActionError && len(text) > p.cfg.MaxPromptBytes {
+		releaseMediaRefs(paths)
+		log.Printf("cpa-agy-relay: rejecting oversized acp follow-up prompt (%d bytes > max_prompt_bytes=%d, messages=%d, tools=%d, model=%s)", len(text), p.cfg.MaxPromptBytes, len(messages), len(p.chatReq.Tools), p.opts.NativeModel)
+		return nil, nil, promptTooLargeErrorWithContext(len(text), p.cfg.MaxPromptBytes, len(messages), len(p.chatReq.Tools))
+	}
+	blocks := append([]acpPromptBlock{{"type": "text", "text": text}}, attachments...)
+	return blocks, paths, nil
 }
 
 // retainConv keeps a finished turn's session for the request that will carry this reply as history.
@@ -279,9 +314,9 @@ func (p *acpPlan) retainConv(conv *acpConv, reply string, toolCalls []toolcall.C
 	} else {
 		assistant.Content, _ = json.Marshal(reply)
 	}
-	history := append(append([]chatMessage(nil), p.messages...), assistant)
-	key := convKey(p.scope, p.tools, history)
-	convDebug(p.debug, map[string]any{"event": "store", "key": key[:12], "n": len(history), "tools": len(p.tools),
+	history := append(append([]chatMessage(nil), p.chatReq.Messages...), assistant)
+	key := convKey(p.scope, p.chatReq.Tools, history)
+	convDebug(p.debug, map[string]any{"event": "store", "key": key[:12], "n": len(history), "tools": len(p.chatReq.Tools),
 		"scope": p.scope, "msgs": describeMessages(history)})
 	putConv(key, conv)
 }

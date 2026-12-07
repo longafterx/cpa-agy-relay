@@ -13,6 +13,7 @@ enabled: true
 binary_path: "/opt/bin/agy"
 workdir: '/tmp/project'
 request_timeout: 12m
+acp_tool_transport: prompt
 dangerously_skip_permissions: true
 sandbox: false
 reasoning_effort: high
@@ -30,6 +31,9 @@ store:
 	}
 	if cfg.RequestTimeout != "12m" {
 		t.Fatalf("RequestTimeout = %q", cfg.RequestTimeout)
+	}
+	if cfg.ACPToolTransport != "prompt" {
+		t.Fatalf("ACPToolTransport = %q, want prompt", cfg.ACPToolTransport)
 	}
 	if !cfg.DangerouslySkipPermissions {
 		t.Fatal("expected dangerously_skip_permissions=true")
@@ -119,10 +123,14 @@ enabled: true
 priority: 1
 reasoning_effort: ""
 limits_refresh_interval: ''
+acp_tool_transport: ''
 enforce_limits: null
 `))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.ACPToolTransport != "mcp" {
+		t.Fatalf("empty acp_tool_transport = %q, want mcp", cfg.ACPToolTransport)
 	}
 	want := DefaultConfig()
 	if cfg.DefaultReasoningEffort != "" || cfg.LimitsRefreshInterval != want.LimitsRefreshInterval || cfg.EnforceLimits != want.EnforceLimits {

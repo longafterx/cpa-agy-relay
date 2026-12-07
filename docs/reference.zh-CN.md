@@ -4,7 +4,7 @@
 
 客户端可以沿用 CPA 的 `/v1/chat/completions`、`/v1/responses` 或 `/v1/messages` 接口。CPA 把请求转换成插件使用的 Chat Completions 格式，选择一个已启用的 `agy-relay` 账号，再由 `agy` 使用该账号向 Google 发起请求。
 
-模型请求统一通过 ACP（Agent Client Protocol）发送。普通请求可以复用常驻的 `agy acp` 进程，长提示词在同一个会话中分段发送。默认情况下，客户端工具定义随提示词传入。设置 `acp_tool_transport: mcp` 后，`agy` 可以通过 MCP 发现并调用这些工具，实际执行仍由客户端负责。
+模型请求统一通过 ACP（Agent Client Protocol）发送。普通请求可以复用常驻的 `agy acp` 进程，长提示词在同一个会话中分段发送。默认通过 MCP 向 `agy` 提供客户端工具。完整目录超过 54,000 字节时，该请求改用提示词传递原始工具定义。工具由客户端执行。
 
 从 seed 插件迁移时，使用新配置键 `cpa-agy-relay`，并为 AgyRelay 分配独立的账号目录。面板默认将账号保存在 `~/.agy-relay-accounts`。切换客户端的模型前缀后请新建对话，原插件的 MCP 调用和会话签名密钥仍属于原插件。
 
@@ -75,7 +75,7 @@ Cline、RooCode、Cursor 等客户端可以通过 OpenAI 的 `tools` 数组声�
 }
 ```
 
-客户端执行 `get_weather` 后，在下一次 Chat Completions 请求里附上工具结果，使用 `role: "tool"`，并将 `tool_call_id` 设为对应的调用 ID。需要让 `agy` 通过 MCP 发现工具时，参见[通过 MCP 提供客户端工具](#通过-mcp-提供客户端工具)。
+客户端执行 `get_weather` 后，在下一次 Chat Completions 请求里附上工具结果，使用 `role: "tool"`，并将 `tool_call_id` 设为对应的调用 ID。工具目录的传输规则见[通过 MCP 提供客户端工具](#通过-mcp-提供客户端工具)。
 
 ### 继续会话
 
@@ -148,7 +148,7 @@ plugins:
 | --- | --- | --- |
 | `binary_path` | `agy` | 官方 Antigravity CLI 的可执行文件名或绝对路径。 |
 | `workdir` | 空 | `agy` 执行请求时的工作目录。应设为允许它访问的项目目录。 |
-| `acp_tool_transport` | `prompt` | `prompt` 将客户端工具定义写入提示词。`mcp` 通过内嵌的 MCP 中继向 `agy` 提供工具。 |
+| `acp_tool_transport` | `mcp` | 完整目录不超过 54,000 字节时使用原生 MCP，超出时该请求自动使用提示词。选择 `prompt` 可始终通过提示词传递工具。 |
 | `request_timeout` | `30m` | ACP 单轮请求或整条 MCP 调用链的时间预算，须为正时长。 |
 | `reasoning_effort` | 空 | 未在请求中指定时采用的推理强度。 |
 | `dangerously_skip_permissions` | `false` | 传入 `--dangerously-skip-permissions`，自动批准 Antigravity 工具的权限请求，包括文件写入和命令执行。 |
@@ -164,7 +164,7 @@ plugins:
 
 ### ACP 如何发送长提示词
 
-当 `max_prompt_bytes` 非零时，通过长度检查且超过 **112 KiB** 的文本会按 UTF-8 字符边界分段。插件按顺序向**同一个 `agy` 会话**发送各段。每发出一个中间段就取消该次生成，等待这一段处理结束，再发送下一段。最后一段才携带媒体附件，并把回答返回给客户端。使用 `prompt` 工具传输时，工具定义也占用这份文本预算。选择 `mcp` 可以单独传递工具定义。
+当 `max_prompt_bytes` 非零时，通过长度检查且超过 **112 KiB** 的文本会按 UTF-8 字符边界分段。插件按顺序向**同一个 `agy` 会话**发送各段。每发出一个中间段就取消该次生成，等待这一段处理结束，再发送下一段。最后一段才携带媒体附件，并把回答返回给客户端。请求使用 `prompt` 时，工具定义也计入文本预算，包括从 `mcp` 自动回退的请求。
 
 分段依赖 `agy` 1.5.17 及以上版本保留已收到的文本。遇到需要分段的请求时，旧版本或无法识别的版本会返回 HTTP 413。若配置 `max_prompt_action: error`，超过 `max_prompt_bytes` 的请求会在分段前被拒绝。若配置 `max_prompt_bytes: 0`，插件一次发送全部文本，过长时可能被 `agy` 截断。
 
@@ -253,16 +253,16 @@ plugins:
 
 ## 通过 MCP 提供客户端工具
 
-`acp_tool_transport` 默认是 `prompt`。若希望 `agy` 通过原生工具接口读取客户端的函数定义，可以在管理面板里选择 `mcp`，也可以在现有 CPA 配置中设置。此用法已用 `agy` 1.5.20 验证。
+原生 MCP 默认开启，已用 `agy` 1.5.20 验证。如需始终通过提示词传递工具定义，可以在管理面板的 `acp_tool_transport` 字段选择 `prompt`，或使用以下 CPA 配置。
 
 ```yaml
 plugins:
   configs:
     cpa-agy-relay:
-      acp_tool_transport: mcp
+      acp_tool_transport: prompt
 ```
 
-1. 收到带工具的请求后，AgyRelay 启动本轮专用的 `agy acp --ide-mcp-port` 进程。`agy` 通过内嵌的标准输入输出（stdio）中继获取工具名称、参数结构和描述。插件会按工具目录的大小预算缩短过长的描述。如果参数结构本身就超出预算，则返回 HTTP 413。对话文本仍可独立分段。
+1. AgyRelay 先按 `tool_choice` 选出本次可用工具，再计算完整 MCP 目录序列化后的字节数。**不超过 54,000 字节**时，本轮专用的 `agy acp --ide-mcp-port` 进程通过内嵌的 stdio 中继获取工具。超过这个保守预算时，仅该请求改走 `prompt`，把原始工具定义、完整描述和参数结构写入提示词，并按现有配置处理提示词长度和分段。下一次请求重新判断。
 2. 当 `agy` 调用工具时，CPA 向客户端返回工具调用和唯一 ID。客户端按自身权限执行工具，并通过 Responses 或 Chat Completions 接口带回对应 ID 和结果。服务端会保持原来的 `agy` 请求，收到结果后继续生成，或发起下一次工具调用。
 3. 一个工具结果最多等待 **150 秒**，整条调用链受 `request_timeout` 限制，同时最多有 **4 条**活跃的调用链。过期或已经答复的调用返回 HTTP 409。工具目录发生变化时，可以根据请求提供的聊天记录重放。
 4. 本轮回答结束后，专用进程退出。下一轮带工具的用户请求会重新启动进程。普通 ACP 请求可复用常驻进程。

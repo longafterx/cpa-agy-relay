@@ -23,7 +23,7 @@ type agyUsage struct {
 
 type agyResult struct {
 	nativeMCP      bool
-	nativeCalls    []toolcall.Call
+	toolCalls      []toolcall.Call
 	ConversationID string   `json:"conversation_id"`
 	Status         string   `json:"status"`
 	Response       string   `json:"response"`

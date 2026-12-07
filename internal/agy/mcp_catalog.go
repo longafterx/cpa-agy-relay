@@ -8,11 +8,10 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 )
 
-// agy reserves roughly 20k tokens for all native declarations. Leave room
-// for its server prefixes and serialization, using the bridge's 3 bytes/token estimate.
+// Conservative routing budget for the complete, serialized MCP tool list.
+// Leave headroom for the prefixes and framing added by agy.
 const mcpCatalogBytes = 18000 * 3
 
 const mcpInstructions = "Use the client tools provided by the ide-tools MCP server. Call them as native functions. Only the client executes them. Answer from this conversation and their results.\n\n"
@@ -65,74 +64,16 @@ func makeMCPCatalog(specs []json.RawMessage) (mcpCatalog, error) {
 		}
 		c.tools = append(c.tools, mcpTool{Name: name, Description: desc, InputSchema: f.Parameters, Meta: map[string]bool{"antigravity/alwaysLoad": true}})
 	}
-	for _, limit := range []int{1024, 512, 256, 128, 64, 32, 0} {
-		if c.fits() {
-			return c, nil
-		}
-		for i := range c.tools {
-			t := &c.tools[i]
-			t.Description = shortDescription(t.Description, limit)
-			trimSchemaDescriptions(t.InputSchema, limit/2)
-		}
-	}
-	if !c.fits() {
-		return c, NewError(CodeRequestScoped, "MCP tool schemas exceed agy's catalog budget even without descriptions; reduce the tools or use acp_tool_transport: prompt", 413)
-	}
 	return c, nil
 }
 
 func (c mcpCatalog) fits() bool {
-	b, _ := json.Marshal(c.tools)
-	return len(b) <= mcpCatalogBytes
+	b, err := json.Marshal(c.tools)
+	return err == nil && len(b) <= mcpCatalogBytes
 }
 
-func shortDescription(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	if limit < 4 {
-		return ""
-	}
-	n := limit - len("…")
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n] + "…"
-}
-
-// Visit schema nodes only. Keys in properties, enum values and user examples are data.
-func trimSchemaDescriptions(node map[string]any, limit int) {
-	if d, ok := node["description"].(string); ok {
-		if limit == 0 {
-			delete(node, "description")
-		} else {
-			node["description"] = shortDescription(d, limit)
-		}
-	}
-	for _, k := range []string{"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"} {
-		children, _ := node[k].(map[string]any)
-		for _, v := range children {
-			if child, ok := v.(map[string]any); ok {
-				trimSchemaDescriptions(child, limit)
-			}
-		}
-	}
-	for _, k := range []string{"items", "prefixItems", "allOf", "anyOf", "oneOf", "additionalProperties", "contains", "propertyNames", "not", "if", "then", "else", "unevaluatedProperties", "unevaluatedItems", "additionalItems"} {
-		switch child := node[k].(type) {
-		case map[string]any:
-			trimSchemaDescriptions(child, limit)
-		case []any:
-			for _, v := range child {
-				if m, ok := v.(map[string]any); ok {
-					trimSchemaDescriptions(m, limit)
-				}
-			}
-		}
-	}
-}
-
-// Limit the native catalog itself for named and disabled tool choices.
-func requestedMCPCatalog(chat chatCompletionRequest) (mcpCatalog, bool, error) {
+// Select the original definitions allowed by tool_choice before sizing their MCP representation.
+func requestedMCPCatalog(chat *chatCompletionRequest) (mcpCatalog, bool, error) {
 	var name string
 	required := false
 	switch choice := chat.ToolChoice.(type) {

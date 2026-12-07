@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -52,17 +53,38 @@ func mcpContinuation(msgs []chatMessage) (chatMessage, bool, error) {
 	return chatMessage{}, false, nil
 }
 
-func nativeToolContent(raw json.RawMessage) ([]map[string]any, error) {
+type mcpResultPart struct {
+	Type, Text string
+	ImageURL   struct{ URL string } `json:"image_url"`
+}
+
+func mcpResultParts(raw json.RawMessage) ([]mcpResultPart, error) {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
-		return []map[string]any{{"type": "text", "text": text}}, nil
+		return []mcpResultPart{{Type: "text", Text: text}}, nil
 	}
-	var parts []struct {
-		Type, Text string
-		ImageURL   struct{ URL string } `json:"image_url"`
-	}
+	var parts []mcpResultPart
 	if err := json.Unmarshal(raw, &parts); err != nil {
 		return nil, NewError(CodeRequestScoped, "MCP tool result must be text or Chat Completions content parts", 400)
+	}
+	for _, p := range parts {
+		switch p.Type {
+		case "text", "output_text":
+		case "image_url":
+			if p.ImageURL.URL == "" {
+				return nil, NewError(CodeRequestScoped, "MCP tool result image_url requires a URL", 400)
+			}
+		default:
+			return nil, NewError(CodeRequestScoped, "unsupported MCP tool result block: "+p.Type, 400)
+		}
+	}
+	return parts, nil
+}
+
+func nativeToolContent(raw json.RawMessage) ([]map[string]any, error) {
+	parts, err := mcpResultParts(raw)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]map[string]any, 0, len(parts))
 	for _, p := range parts {
@@ -75,8 +97,6 @@ func nativeToolContent(raw json.RawMessage) ([]map[string]any, error) {
 				return nil, err
 			}
 			out = append(out, map[string]any(content))
-		default:
-			return nil, NewError(CodeRequestScoped, "unsupported MCP tool result block: "+p.Type, 400)
 		}
 	}
 	return out, nil
@@ -103,7 +123,7 @@ func (t *mcpTurn) next(ctx context.Context, messages []chatMessage, required boo
 				t.cancel()
 				return agyResult{}, err
 			}
-			return agyResult{ConversationID: *t.sessionID.Load(), nativeMCP: true, nativeCalls: []toolcall.Call{call.call}, Response: segment.String()}, nil
+			return agyResult{ConversationID: *t.sessionID.Load(), nativeMCP: true, toolCalls: []toolcall.Call{call.call}, Response: segment.String()}, nil
 		case <-t.done:
 			result := t.result
 			result.Response = segment.String()
@@ -119,82 +139,109 @@ func (t *mcpTurn) next(ctx context.Context, messages []chatMessage, required boo
 	}
 }
 
-func useNativeMCP(req Request, cfg Config, opts agyOptions) bool {
-	if cfg.ACPToolTransport != "mcp" {
-		return false
-	}
-	if opts.HasTools {
-		return true
-	}
-	var chat chatCompletionRequest
-	if json.Unmarshal(req.Payload, &chat) != nil {
-		return false
-	}
-	_, ok, _ := mcpContinuation(chat.Messages)
-	return ok
-}
-
-func executeNativeMCP(ctx context.Context, req Request, cfg Config, opts agyOptions, onText func(string) error) (agyResult, error) {
-	chat, err := decodeChatRequest(req.Payload)
-	if err != nil {
-		return agyResult{}, err
-	}
-	scope := mcpScope(req, cfg, opts)
+// routeMCP decides the transport before either path can emit output or start a turn.
+func (p *acpPlan) routeMCP(req Request) error {
+	chat := &p.chatReq
 	msg, resume, err := mcpContinuation(chat.Messages)
 	if err != nil {
-		return agyResult{}, err
+		return err
 	}
+	if !resume && len(chat.Tools) == 0 {
+		return nil
+	}
+	suppliedTools := chat.Tools != nil
 	catalog, required, err := requestedMCPCatalog(chat)
 	if err != nil {
-		return agyResult{}, err
+		return err
 	}
-	if resume {
-		w, err := mcpTurns.peek(msg.ToolCallID, scope)
-		if err != nil {
-			return agyResult{}, err
+	chat.requiredTool = required
+	if catalog.fits() {
+		p.nativeCatalog = &catalog
+		chat.nativeTools = true
+	} else {
+		// A fallback must not grant agy's local tools additional permissions.
+		p.cfg.DangerouslySkipPermissions = false
+		p.scope = mcpScope(req, p.cfg, p.opts)
+	}
+	if !resume {
+		return nil
+	}
+
+	scope := mcpScope(req, p.cfg, p.opts)
+	w, err := mcpTurns.peek(msg.ToolCallID, scope)
+	if err != nil {
+		return err
+	}
+	if p.opts.ConversationID != "" && p.opts.ConversationID != *w.turn.sessionID.Load() {
+		return NewError(CodeRequestScoped, "MCP call belongs to a different conversation", 409)
+	}
+	changed := suppliedTools && !reflect.DeepEqual(catalog, w.turn.bridge.catalog)
+	if chat.ToolChoice == "none" && len(w.turn.bridge.catalog.tools) > 0 {
+		changed = true
+	}
+	last := lastAssistantIndex(chat.Messages)
+	if last > 0 && convKey("", nil, chat.Messages[:last+1]) != w.history {
+		changed = true
+	}
+	if !changed {
+		p.resumeNative = true
+		return nil
+	}
+	if last < 1 {
+		return NewError(CodeRequestScoped, "a changed MCP catalog requires the original input and assistant call", 409)
+	}
+
+	if p.usesPromptFallback() {
+		var calls []toolcall.Call
+		if last != len(chat.Messages)-2 || json.Unmarshal(chat.Messages[last].ToolCalls, &calls) != nil ||
+			!slices.ContainsFunc(calls, func(c toolcall.Call) bool {
+				return c.ID == msg.ToolCallID && c.Function.Name == w.call.call.Function.Name
+			}) {
+			return NewError(CodeRequestScoped, "prompt fallback requires the assistant call matching the native tool result", 409)
 		}
-		if opts.ConversationID != "" && opts.ConversationID != *w.turn.sessionID.Load() {
-			return agyResult{}, NewError(CodeRequestScoped, "MCP call belongs to a different conversation", 409)
-		}
-		changed := chat.Tools != nil && !reflect.DeepEqual(catalog, w.turn.bridge.catalog)
-		if chat.ToolChoice == "none" && len(w.turn.bridge.catalog.tools) > 0 {
-			changed = true
-		}
-		last := lastAssistantIndex(chat.Messages)
-		if last > 0 && convKey("", nil, chat.Messages[:last+1]) != w.history {
-			changed = true
-		}
-		if changed && last < 1 {
-			return agyResult{}, NewError(CodeRequestScoped, "a changed MCP catalog requires the original input and assistant call", 409)
-		}
+	}
+
+	// Build the replay before consuming the pending call. Invalid media or an
+	// oversized prompt under max_prompt_action=error can then be retried.
+	if _, err := mcpResultParts(msg.Content); err != nil {
+		return err
+	}
+	p.opts.ConversationID = ""
+	if _, err := p.ensureFull(); err != nil {
+		return err
+	}
+	if _, err := mcpTurns.claim(msg.ToolCallID, scope); err != nil {
+		return err
+	}
+	w.turn.cancel()
+	<-w.turn.done
+	return nil
+}
+
+func (p *acpPlan) executeNativeMCP(
+	ctx context.Context, req Request, onText func(string) error,
+) (agyResult, error) {
+	cfg, opts, chat := p.cfg, p.opts, p.chatReq
+	scope := mcpScope(req, cfg, opts)
+	if p.resumeNative {
+		msg := chat.Messages[len(chat.Messages)-1]
 		content, err := nativeToolContent(msg.Content)
 		if err != nil {
 			return agyResult{}, err
 		}
-		// Validation and media conversion can be retried without consuming a live call.
-		w, err = mcpTurns.claim(msg.ToolCallID, scope)
+		w, err := mcpTurns.claim(msg.ToolCallID, scope)
 		if err != nil {
 			return agyResult{}, err
 		}
-		if !changed {
-			w.call.answer <- content
-			return w.turn.next(ctx, chat.Messages, required, onText)
-		}
-		// The IDE catalog belongs to the process. Rebuild from the client's
-		// transcript when it changes, so an old tool can never be offered.
-		w.turn.cancel()
-		opts.ConversationID = "" // Rebuild from the full transcript with the new catalog.
-		select {
-		case <-w.turn.done:
-		case <-ctx.Done():
-			return agyResult{}, ctx.Err()
-		}
+		w.call.answer <- content
+		return w.turn.next(ctx, chat.Messages, chat.requiredTool, onText)
 	}
-	chat.nativeTools = true
-	blocks, paths, err := buildACPBlocks(chat, opts, cfg)
+	blocks, err := p.ensureFull()
 	if err != nil {
 		return agyResult{}, err
 	}
+	paths := p.mediaRefs // The native turn owns these until its last result.
+	p.mediaRefs = nil
 	// The upstream turn outlives the first HTTP response while Codex executes a tool.
 	life, cancel := context.WithTimeout(context.Background(), requestTimeout(cfg))
 	t := &mcpTurn{
@@ -206,7 +253,7 @@ func executeNativeMCP(ctx context.Context, req Request, cfg Config, opts agyOpti
 		releaseMediaRefs(paths)
 		return agyResult{}, err
 	}
-	t.bridge, err = newMCPBridge(life, cancel, catalog)
+	t.bridge, err = newMCPBridge(life, cancel, *p.nativeCatalog)
 	if err != nil {
 		cancel()
 		releaseMediaRefs(paths)
@@ -226,7 +273,7 @@ func executeNativeMCP(ctx context.Context, req Request, cfg Config, opts agyOpti
 		}()
 		t.result, t.err = t.run(cfg, opts, blocks)
 	}()
-	return t.next(ctx, chat.Messages, required, onText)
+	return t.next(ctx, chat.Messages, chat.requiredTool, onText)
 }
 
 func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock) (agyResult, error) {

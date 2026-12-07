@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func TestMCPCatalogFitsWithoutChangingArguments(t *testing.T) {
+func TestOversizedMCPCatalogPreservesDescriptionsAndArguments(t *testing.T) {
 	var specs []json.RawMessage
 	for i := 0; i < 135; i++ {
 		f := map[string]any{"name": fmt.Sprintf("lookup_%d", i), "description": strings.Repeat("工具文字", 150),
@@ -22,12 +22,12 @@ func TestMCPCatalogFitsWithoutChangingArguments(t *testing.T) {
 		specs = append(specs, raw)
 	}
 	c, err := makeMCPCatalog(specs)
-	if err != nil || len(c.tools) != len(specs) || !c.fits() {
+	if err != nil || len(c.tools) != len(specs) || c.fits() {
 		t.Fatalf("catalog size %d: %v", len(c.tools), err)
 	}
 	for _, tool := range c.tools {
 		b, _ := json.Marshal(tool)
-		if !tool.Meta["antigravity/alwaysLoad"] || !strings.Contains(string(b), `"enum":["preserve this"]`) {
+		if tool.Description != strings.Repeat("工具文字", 150) || !tool.Meta["antigravity/alwaysLoad"] || !strings.Contains(string(b), `"enum":["preserve this"]`) {
 			t.Fatalf("lost schema: %s", b)
 		}
 	}
@@ -167,15 +167,15 @@ func ExerciseMCPRoundTrip(t *testing.T, checkAccount func([]byte)) {
 	}
 	opts.ConversationID = first.ConversationID
 	for step := 0; step < 2; step++ {
-		if len(result.nativeCalls) != 1 || result.nativeCalls[0].Function.Name != "lookup" {
+		if len(result.toolCalls) != 1 || result.toolCalls[0].Function.Name != "lookup" {
 			t.Fatalf("missing native call: %+v", result)
 		}
 		raw, _ := makeChatCompletion("test", []string{"lookup"}, result)
-		if !strings.Contains(string(raw), result.nativeCalls[0].ID) {
+		if !strings.Contains(string(raw), result.toolCalls[0].ID) {
 			t.Fatalf("call ID changed in output: %s", raw)
 		}
-		calls, _ := json.Marshal(result.nativeCalls)
-		id := result.nativeCalls[0].ID
+		calls, _ := json.Marshal(result.toolCalls)
+		id := result.toolCalls[0].ID
 		chat.Messages = append(chat.Messages, chatMessage{Role: "assistant", ToolCalls: calls}, chatMessage{Role: "tool", ToolCallID: id, Content: json.RawMessage(`"client-result"`)})
 		if step == 0 {
 			body, _ := json.Marshal(map[string]any{"input": []any{map[string]string{"type": "function_call_output", "call_id": id, "output": "ok"}}})
@@ -271,7 +271,7 @@ func TestMCPClientIsolationAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id1, id2 := r1.nativeCalls[0].ID, r2.nativeCalls[0].ID
+	id1, id2 := r1.toolCalls[0].ID, r2.toolCalls[0].ID
 	if id1 == id2 {
 		t.Fatal("independent calls share an ID")
 	}
@@ -313,7 +313,7 @@ func TestMCPToolChoice(t *testing.T) {
 		{map[string]any{"type": "function", "function": map[string]any{"name": "unknown"}}, 0, false, true},
 	}
 	for _, tc := range tests {
-		c, required, err := requestedMCPCatalog(chatCompletionRequest{Tools: []json.RawMessage{tool}, ToolChoice: tc.choice})
+		c, required, err := requestedMCPCatalog(&chatCompletionRequest{Tools: []json.RawMessage{tool}, ToolChoice: tc.choice})
 		if (err != nil) != tc.fail || len(c.tools) != tc.size || required != tc.required {
 			t.Errorf("%v => %d, %v, %v", tc.choice, len(c.tools), required, err)
 		}

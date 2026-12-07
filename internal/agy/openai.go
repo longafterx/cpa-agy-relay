@@ -25,6 +25,7 @@ type chatCompletionRequest struct {
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	conversationFields
 	nativeTools   bool
+	requiredTool  bool
 	ReplaySummary string `json:"agy_replay_summary,omitempty"`
 }
 
@@ -90,7 +91,7 @@ func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir s
 	}
 
 	// For a single user message in a resumed conversation without tools, pass the content directly.
-	if convID != "" && len(messages) == 1 && (strings.TrimSpace(messages[0].Role) == "" || strings.EqualFold(strings.TrimSpace(messages[0].Role), "user")) && len(req.Tools) == 0 && messages[0].ToolCallID == "" && len(messages[0].ToolCalls) == 0 {
+	if convID != "" && !req.nativeTools && len(messages) == 1 && (strings.TrimSpace(messages[0].Role) == "" || strings.EqualFold(strings.TrimSpace(messages[0].Role), "user")) && len(req.Tools) == 0 && messages[0].ToolCallID == "" && len(messages[0].ToolCalls) == 0 {
 		content, err := messageContent(messages[0].Content, workdir, attachments)
 		if err != nil {
 			return "", NewError(CodeRequestScoped, fmt.Sprintf("message: %v", err), http.StatusBadRequest)
@@ -105,17 +106,19 @@ func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir s
 	if convID == "" {
 		b.WriteString("You are answering a request forwarded through an OpenAI-compatible chat-completions bridge to the official Antigravity CLI.\n")
 		b.WriteString("Follow the system and developer instructions in the conversation below, then answer the latest user request. Return only the assistant response.\n")
-		if req.nativeTools {
-			b.WriteString(mcpInstructions)
-		} else {
+		if !req.nativeTools {
 			b.WriteString(bridgeReadPolicy)
 		}
+	}
+	// An explicit session may have received its previous tool catalog in the prompt.
+	if req.nativeTools {
+		b.WriteString(mcpInstructions)
 	}
 
 	// The client-tools contract goes first: agy caps the inline prompt and truncates
 	// from the tail, so a trailing instruction block is the first thing to be lost.
 	if len(req.Tools) > 0 && !req.nativeTools {
-		writeToolInstruction(&b, req.Tools)
+		writeToolInstruction(&b, req.Tools, req.requiredTool)
 	}
 
 	for i, msg := range messages {
@@ -157,8 +160,10 @@ func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir s
 	return b.String(), nil
 }
 
+const requiredToolInstruction = "For this turn you must return a tool call using one of the listed tools.\n"
+
 // writeToolInstruction renders the client-side tool calling contract.
-func writeToolInstruction(b *strings.Builder, tools []json.RawMessage) {
+func writeToolInstruction(b *strings.Builder, tools []json.RawMessage, required bool) {
 	b.WriteString("[SYSTEM INSTRUCTION: CLIENT-SIDE TOOL CALLING]\n")
 	b.WriteString("The client application has provided the following tools:\n")
 	for _, tool := range tools {
@@ -172,7 +177,11 @@ func writeToolInstruction(b *strings.Builder, tools []json.RawMessage) {
 	}
 	b.WriteString("\nIf a client tool call is needed, reply ONLY with a JSON block in this exact markdown code fence:\n")
 	b.WriteString("```tool_calls\n[\n  {\n    \"name\": \"tool_name\",\n    \"arguments\": { ... }\n  }\n]\n```\n")
-	b.WriteString("If no tool call is needed, provide your regular assistant response without the ```tool_calls code block.\n")
+	if required {
+		b.WriteString(requiredToolInstruction)
+	} else {
+		b.WriteString("If no tool call is needed, provide your regular assistant response without the ```tool_calls code block.\n")
+	}
 	b.WriteString("Do not execute local commands for client tools; the client application will run them and return the result.\n\n")
 }
 
@@ -293,9 +302,9 @@ func estimateTokens(text string) int {
 
 func makeChatCompletion(requestedModel string, declared []string, result agyResult) ([]byte, error) {
 	model := displayModel(requestedModel)
-	toolCalls := result.nativeCalls
+	toolCalls := result.toolCalls
 	isToolCall := len(toolCalls) > 0
-	if !result.nativeMCP {
+	if !result.nativeMCP && !isToolCall {
 		toolCalls, isToolCall = toolcall.Parse(result.Response, declared, len(declared) > 0)
 	}
 	if !isToolCall && strings.TrimSpace(result.Response) == "" {

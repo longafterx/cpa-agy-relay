@@ -44,7 +44,7 @@ func DefaultConfig() Config {
 		MaxPromptBytes:          defaultMaxPromptBytes,
 		MaxPromptAction:         PromptActionSplit,
 		StreamKeepaliveInterval: defaultStreamKeepalive,
-		ACPToolTransport:        "prompt",
+		ACPToolTransport:        "mcp",
 	}
 }
 

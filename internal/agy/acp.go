@@ -662,7 +662,8 @@ func acpUsageToAgy(raw json.RawMessage) agyUsage {
 
 // runACP executes one prompt on the resident agy for cfg's account. onDelta, when set, receives
 // assistant text as it streams; returning an error from it cancels the ACP turn.
-func runACP(parentCtx context.Context, cfg Config, opts agyOptions, plan *acpPlan, onDelta func(string) error, onPromptStart func(), canRetry func() bool) (agyResult, *acpConv, error) {
+func runACP(parentCtx context.Context, plan *acpPlan, onDelta func(string) error, onPromptStart func(), canRetry func() bool) (agyResult, *acpConv, error) {
+	cfg, opts := plan.cfg, plan.opts
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}

@@ -201,7 +201,8 @@ def main() -> int:
         assert "mode" not in fields
         assert fields["max_prompt_action"]["Default"] == "split"
         assert fields["request_timeout"]["Default"] == "30m"
-        assert fields["acp_tool_transport"]["EnumValues"] == ["prompt", "mcp"]
+        assert fields["acp_tool_transport"]["Default"] == "mcp"
+        assert fields["acp_tool_transport"]["EnumValues"] == ["mcp", "prompt"]
         for name, field in fields.items():
             default = field["Default"]
             label = str(default).lower() if isinstance(default, bool) else str(default)

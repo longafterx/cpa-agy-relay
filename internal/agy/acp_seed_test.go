@@ -58,7 +58,7 @@ func TestSeededACPFullAndFollowUp(t *testing.T) {
 			t.Fatalf("unexpected reuse on turn %d", round)
 		}
 		var deltas strings.Builder
-		result, conv, err := runACP(context.Background(), cfg, opts, plan, func(s string) error {
+		result, conv, err := runACP(context.Background(), plan, func(s string) error {
 			deltas.WriteString(s)
 			return nil
 		}, nil, nil)

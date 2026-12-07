@@ -51,7 +51,9 @@ while IFS= read -r line; do
     session/prompt)
       printf '%s\n' "$line" >> "$ACP_PROMPT_LOG"
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
-      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp ok (%s)"}}}}\n' "$sid" "$sid"
+      reply=$(printf '"acp ok (%s)"' "$sid")
+      if [ -n "$ACP_TEST_REPLY_FILE" ]; then reply=$(cat "$ACP_TEST_REPLY_FILE"); fi
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "$sid" "$reply"
       case "$line" in
         *'This message continues in the next one.'*)
           seed_id="$id"
@@ -125,7 +127,9 @@ func TestACPModelChoiceSupportsExtendedEfforts(t *testing.T) {
 func TestACPResidentExecutionAndSessionReuse(t *testing.T) {
 	setTestConversationConfig(t)
 	useTempModelCache(t)
-	_, pidLog, modelLog, promptLog := setupFakeACP(t)
+	cfg, pidLog, modelLog, promptLog := setupFakeACP(t)
+	cfg.ACPToolTransport = "prompt"
+	SetConfig(cfg)
 	acctHome := t.TempDir()
 	if err := os.MkdirAll(StateDir(acctHome), 0o700); err != nil {
 		t.Fatal(err)
@@ -135,7 +139,7 @@ func TestACPResidentExecutionAndSessionReuse(t *testing.T) {
 	}
 	authMeta := map[string]any{"type": ProviderID, "home": acctHome}
 
-	// Turn 1: starts one resident agy acp (shared by discovery + execution) and opens sess-1.
+	// Prompt transport shares one resident process between discovery and execution.
 	req1 := Request{
 		Model:        "agy-relay/gemini-4-hydrogen:xhigh",
 		AuthMetadata: authMeta,
@@ -566,7 +570,7 @@ func TestACPPlanSessionReuseSkipsHistoricalAttachmentFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeClient := &acpClient{dead: make(chan struct{})}
-	plan1 := &acpPlan{scope: convScope(cfg, opts), tools: chat1.Tools, messages: chat1.Messages, chatReq: chat1, opts: opts, cfg: cfg}
+	plan1 := &acpPlan{scope: convScope(cfg, opts), chatReq: chat1, opts: opts, cfg: cfg}
 	plan1.retainConv(&acpConv{client: fakeClient, sessionID: "sess-hist"}, "saw it", nil, false)
 	t.Cleanup(dropAllConvs)
 
@@ -634,7 +638,7 @@ func TestACPFollowUpMediaFailureKeepsRetainedSessionAndWorkdirScope(t *testing.T
 	}
 	var closeBuf bytes.Buffer
 	fakeClient := &acpClient{dead: make(chan struct{}), in: nopWriteCloserBuf{&closeBuf}}
-	plan1 := &acpPlan{scope: convScope(cfgA, opts), tools: chat1.Tools, messages: chat1.Messages, chatReq: chat1, opts: opts, cfg: cfgA}
+	plan1 := &acpPlan{scope: convScope(cfgA, opts), chatReq: chat1, opts: opts, cfg: cfgA}
 	plan1.retainConv(&acpConv{client: fakeClient, sessionID: "sess-retain"}, "saw it", nil, false)
 	t.Cleanup(dropAllConvs)
 
