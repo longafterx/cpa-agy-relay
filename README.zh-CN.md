@@ -4,7 +4,7 @@
 
 用自己的 Google 账号登录 Antigravity，然后在接入 CPA 的客户端里选择 `agy-relay/` 模型。第一次使用，只需在面板里完成三步：**安装插件 → 指定 `agy` 程序 → 登录 Google**。
 
-**开始前**，请在运行 CPA 的机器或容器中单独安装 Google 官方的 Antigravity CLI（`agy`），并使用支持动态库插件的 CPA v8。以下账号登录步骤适用于 Linux 和 macOS。如果 CPA 运行在 Windows 上，请参阅[手动添加账号](docs/reference.zh-CN.md#手动添加账号)。[Google 官方 CLI 安装入口](https://antigravity.google/product/antigravity-cli)
+**开始前**，请在运行 CPA 的机器或容器中单独安装 Google 官方的 Antigravity CLI（`agy`），并使用支持动态库插件的 CPA v8。账号页支持从 agy 1.1.11 起查询额度。以下账号登录步骤适用于 Linux 和 macOS。如果 CPA 运行在 Windows 上，请参阅[手动添加账号](docs/reference.zh-CN.md#手动添加账号)。[Google 官方 CLI 安装入口](https://antigravity.google/product/antigravity-cli)
 
 ## 1. 在 CPA 安装 AgyRelay
 

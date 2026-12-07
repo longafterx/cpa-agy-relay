@@ -4,7 +4,7 @@
 
 客户端可以沿用 CPA 的 `/v1/chat/completions`、`/v1/responses` 或 `/v1/messages` 接口。CPA 把请求转换成插件使用的 Chat Completions 格式，选择一个已启用的 `agy-relay` 账号，再由 `agy` 使用该账号向 Google 发起请求。
 
-默认使用 ACP（Agent Client Protocol）。普通请求可以复用常驻的 `agy acp` 进程，长提示词在同一个会话中分段发送。默认情况下，客户端工具定义随提示词传入。设置 `acp_tool_transport: mcp` 后，`agy` 可以通过 MCP 发现并调用这些工具，实际执行仍由客户端负责。显式携带 `conversation_id` 的请求走 `print` 模式。
+模型请求统一通过 ACP（Agent Client Protocol）发送。普通请求可以复用常驻的 `agy acp` 进程，长提示词在同一个会话中分段发送。默认情况下，客户端工具定义随提示词传入。设置 `acp_tool_transport: mcp` 后，`agy` 可以通过 MCP 发现并调用这些工具，实际执行仍由客户端负责。
 
 从 seed 插件迁移时，使用新配置键 `cpa-agy-relay`，并为 AgyRelay 分配独立的账号目录。面板默认将账号保存在 `~/.agy-relay-accounts`。切换客户端的模型前缀后请新建对话，原插件的 MCP 调用和会话签名密钥仍属于原插件。
 
@@ -50,7 +50,7 @@ curl http://127.0.0.1:8317/v1/chat/completions \
 }
 ```
 
-ACP 把图片作为内容块交给 `agy`，也支持 `input_audio`、`video_url` 和 `file` 附件。在 `print` 模式下，插件会把 Base64 图片解码到 `<workdir>/.cliproxy_cache/images/` 供 `agy` 读取。若未配置 `workdir`，则使用系统临时目录。
+ACP 把图片作为内容块交给 `agy`，也支持 `input_audio`、`video_url` 和 `file` 附件。
 
 ### 客户端工具调用
 
@@ -79,9 +79,9 @@ Cline、RooCode、Cursor 等客户端可以通过 OpenAI 的 `tools` 数组声�
 
 ### 继续会话
 
-默认 ACP 模式下，客户端可以照常发送完整的 `messages` 历史。插件按聊天记录指纹查找当前账号下匹配的 ACP 会话，命中时复用。
+客户端可以照常发送完整的 `messages` 历史。插件按聊天记录指纹查找当前账号下匹配的 ACP 会话，命中时复用。
 
-在 `print` 模式下，如需续接 `agy` 原生会话，可以保存 `/v1/chat/completions` 的 JSON 响应或最后一个流式分片中的 `conversation_id`。下一轮通过请求体中的 `conversation_id` 或请求头 `X-AGY-Conversation-ID` 传回该值。插件会使用原账号，只向 `agy` 发送本轮新增内容。
+如需续接 `agy` 原生会话，可以保存 `/v1/chat/completions` 的 JSON 响应或最后一个流式分片中的 `conversation_id`。下一轮通过请求体中的 `conversation_id` 或请求头 `X-AGY-Conversation-ID` 传回该值。插件会使用原账号，只向 `agy` 发送本轮新增内容。进程重启后，插件根据当前 CLI 声明的能力调用 `session/resume` 或 `session/load` 恢复会话。若旧 ID 无法恢复，可省略 ID 并发送聊天历史以新建会话。
 
 ```bash
 curl http://127.0.0.1:8317/v1/chat/completions \
@@ -94,7 +94,7 @@ curl http://127.0.0.1:8317/v1/chat/completions \
   }'
 ```
 
-原账号停用或额度耗尽后，该 ID 仍绑定原账号。旧版未签名的原生会话 ID 可用于直接登录到默认 `HOME` 的账号。迁移到托管账号时，在 `print` 模式下省略旧 ID 并发送一次聊天历史，即可获得绑定新账号的 ID。`print` 请求若一直省略 ID，每轮都会新建原生会话，由 CPA 按路由策略选取账号。
+原账号停用或额度耗尽后，该 ID 仍绑定原账号。旧版未签名的原生会话 ID 可用于直接登录到默认 `HOME` 的账号。迁移到托管账号时，省略旧 ID 并发送一次聊天历史，即可获得绑定新账号的 ID。
 
 #### 换一个账号继续
 
@@ -126,7 +126,7 @@ curl http://127.0.0.1:8317/v1/chat/completions \
 3. 模型名自带的等级后缀，例如 `agy-relay/gemini-3.8-flash-medium`。插件会解析出基础模型和强度。
 4. 请求体中的 `reasoning_effort`。在客户端有单独的强度选择器时，可以选基础模型名并通过该字段指定等级。
 5. 请求头 `X-AGY-Effort` 或 `X-Reasoning-Effort`，其次是请求元数据中的 `reasoning_effort` 或 `effort`。
-6. 插件配置中的 `reasoning_effort`，最后才是模型默认值。支持强度设置的 Gemini 默认 `high`，GPT-OSS 默认 `medium`。Claude 等不支持此设置的模型会省略 `--effort`。
+6. 插件配置中的 `reasoning_effort`，最后才是模型默认值。支持强度设置的 Gemini 默认 `high`，GPT-OSS 默认 `medium`。Claude 等不支持此设置的模型会使用基础模型。
 
 ## 配置项
 
@@ -148,17 +148,16 @@ plugins:
 | --- | --- | --- |
 | `binary_path` | `agy` | 官方 Antigravity CLI 的可执行文件名或绝对路径。 |
 | `workdir` | 空 | `agy` 执行请求时的工作目录。应设为允许它访问的项目目录。 |
-| `mode` | `acp` | `acp` 复用进程和匹配的会话。`print` 为每个请求启动进程。显式传入 `conversation_id` 时使用 `print`。 |
 | `acp_tool_transport` | `prompt` | `prompt` 将客户端工具定义写入提示词。`mcp` 通过内嵌的 MCP 中继向 `agy` 提供工具。 |
-| `print_timeout` | `30m` | 传给 `agy --print-timeout` 的时长，也限制一条 MCP 工具调用链的总时长。 |
+| `request_timeout` | `30m` | ACP 单轮请求或整条 MCP 调用链的时间预算，须为正时长。 |
 | `reasoning_effort` | 空 | 未在请求中指定时采用的推理强度。 |
 | `dangerously_skip_permissions` | `false` | 传入 `--dangerously-skip-permissions`，自动批准 Antigravity 工具的权限请求，包括文件写入和命令执行。 |
 | `sandbox` | `false` | 对支持该参数的 CLI 传入 `--sandbox`。 |
-| `limits_tracking` | `true` | 通过 `agy /usage` 查询额度，此查询不消耗模型 token。 |
+| `limits_tracking` | `true` | 通过官方 CLI 查询账号额度，支持 agy 1.1.11 及以上版本，查询不消耗模型 token。 |
 | `limits_refresh_interval` | `1m` | 额度缓存有效期，最短 `10s`。出现额度错误后也会刷新。 |
 | `enforce_limits` | `false` | 已知模型所在分组额度耗尽时，直接返回可重试的 HTTP 429（`agy_quota_exhausted`），省去启动 `agy` 的开销。部分付费方案可在额度用完后继续使用 AI 点数，因此默认关闭。 |
 | `max_prompt_bytes` | `150000` | 按字节计算提示词上限，超过时按 `max_prompt_action` 处理。设为 `0` 会同时关闭超长处理和 ACP 分段。 |
-| `max_prompt_action` | `stage` | `stage` 让 `print` 通过私有临时文件传递超长提示词。`error` 在 ACP 和 `print` 下都直接返回不可重试的 HTTP 413（`request_scoped`），客户端压缩上下文后可以重新请求。 |
+| `max_prompt_action` | `split` | `split` 接受长提示词，`error` 对超过字节上限的请求返回 HTTP 413。上限非零时，两者都会对超过 112 KiB 的已接受文本分段。 |
 | `stream_keepalive_interval` | `15s` | `agy` 开始处理一轮请求后，等待期间按此间隔发送内容为 `""` 的流式增量，避免客户端或反向代理空闲超时。最短 `15s`，`0s` 关闭。 |
 | `conv_debug_file` | 空 | 记录 ACP 会话指纹查找与保存过程的 JSONL 文件路径。日志含消息片段，建议只在短时排障时开启。 |
 | `accounts_dir` | 空 | 每个账号各占一个子目录。在面板添加账号时，留空会使用 `~/.agy-relay-accounts`。详见[多账号管理](#多账号管理)。 |
@@ -169,24 +168,9 @@ plugins:
 
 分段依赖 `agy` 1.5.17 及以上版本保留已收到的文本。遇到需要分段的请求时，旧版本或无法识别的版本会返回 HTTP 413。若配置 `max_prompt_action: error`，超过 `max_prompt_bytes` 的请求会在分段前被拒绝。若配置 `max_prompt_bytes: 0`，插件一次发送全部文本，过长时可能被 `agy` 截断。
 
-### Print 模式的执行与暂存
-
-`print` 为每个请求启动独立的 `agy` 进程，从标准输入发送提示词，避免命令行参数长度上限，也不会在系统进程列表的命令行中显示提示词。非流式请求使用 `json` 输出，流式请求使用 `stream-json`。
-
-```bash
-printf '%s' '<prompt>' | agy --output-format json --print-timeout 30m --disable-slash-commands
-printf '%s' '<prompt>' | agy --output-format stream-json --print-timeout 30m --disable-slash-commands
-```
-
-插件按请求添加 `--model`、`--effort` 或 `--conversation`。`--disable-slash-commands` 使客户端消息里的 `/usage` 等文本按普通提示词处理。
-
-在测试过的 `agy` 版本中，单次内联提示词约超过 190–198 KB 后，末尾可能被截断，最新的用户消息也可能随之丢失。因此 `print` 默认在超过 `150000` 字节时写入私有临时文件，让 `agy` 读取。权限规则必须允许 `agy` 读取该路径。自 1.5.14 起，`auto` 模式允许读取。旧版 CLI 或 `ask` 规则可能阻止读取。
-
-在 Unix 上，暂存根目录必须归当前用户所有，权限为 `0700`。在 Windows 上，它必须位于 `%LOCALAPPDATA%` 或用户配置文件目录内。若 `TEMP` 或 `TMP` 指向共享目录，插件会拒绝暂存。可以通过元数据 `agy_prompt_bytes`、`agy_prompt_staged_bytes` 以及响应头 `X-AGY-Prompt-Bytes`、`X-AGY-Prompt-Staged` 检查提示词大小和暂存情况。
-
 ## 用量与额度
 
-Antigravity 按模型分组跟踪额度，例如 *Gemini Models* 和 *Claude and GPT models*。每组可包含每周额度和 5 小时额度。启用 `limits_tracking` 后，可以从管理接口和模型请求的响应头查看额度。
+Antigravity 按模型分组跟踪额度，例如 *Gemini Models* 和 *Claude and GPT models*。每组可包含每周额度和 5 小时额度。启用 `limits_tracking` 后，可以从管理接口和模型请求的响应头查看额度。agy 1.5.22 及以上使用 `agy usage --json`，1.1.11 至 1.5.21 使用固定的内置命令 `agy -p /usage --output-format json`。两者返回相同格式的额度报告，聊天请求始终使用 ACP。
 
 - **管理 API**　携带 CPA 管理密钥请求 `GET /v0/management/agy-relay/limits`。加上 `?refresh=1` 可跳过缓存，立即查询。返回结构见下例。
 - **模型请求的响应头**　`X-AGY-Limit-Group` 指明模型分组。`X-AGY-Limit-Weekly-Remaining`、`X-AGY-Limit-Weekly-Reset`、`X-AGY-Limit-5h-Remaining` 和 `X-AGY-Limit-5h-Reset` 提供剩余额度和重置时间。要让客户端收到这些头，需设置 `requests.passthrough-headers: true`，旧版配置使用顶层的 `passthrough-headers: true`。
@@ -265,7 +249,7 @@ plugins:
 - 已有原生会话默认使用原账号。客户端可以显式携带历史或摘要换账号继续。[继续会话](#继续会话)
 - **停用**会使账号退出轮询，并撤销该账号的模型注册，登录状态仍保留。所有 `agy-relay` 账号都停用后，CPA 将不再注册 `agy-relay/` 模型。要整体停止提供服务，可以停用插件。
 - **移除**会删除 CPA 凭据文件，保留 `agy` 账号主目录和登录状态。插件在签发过凭据的主目录中写入 `.cpa-agy-relay-auth-file-issued` 标记，防止重新加载时自动导入已移除的账号。需要重新导入时，可以删除该标记。
-- 插件针对每个启用的账号独立运行 `agy models`，在模型目录锁之外完成发现。各账号拥有独立的 `agy` 设置、MCP 服务和插件，共享同一个 `workdir`。
+- 插件通过每个启用账号的 ACP 会话查询可用模型。查询失败时会调用 `agy models`。各账号拥有独立的 `agy` 设置、MCP 服务和插件，共享同一个 `workdir`。
 
 ## 通过 MCP 提供客户端工具
 
@@ -275,14 +259,13 @@ plugins:
 plugins:
   configs:
     cpa-agy-relay:
-      mode: acp
       acp_tool_transport: mcp
 ```
 
 1. 收到带工具的请求后，AgyRelay 启动本轮专用的 `agy acp --ide-mcp-port` 进程。`agy` 通过内嵌的标准输入输出（stdio）中继获取工具名称、参数结构和描述。插件会按工具目录的大小预算缩短过长的描述。如果参数结构本身就超出预算，则返回 HTTP 413。对话文本仍可独立分段。
 2. 当 `agy` 调用工具时，CPA 向客户端返回工具调用和唯一 ID。客户端按自身权限执行工具，并通过 Responses 或 Chat Completions 接口带回对应 ID 和结果。服务端会保持原来的 `agy` 请求，收到结果后继续生成，或发起下一次工具调用。
-3. 一个工具结果最多等待 **150 秒**，整条调用链受 `print_timeout` 限制，同时最多有 **4 条**活跃的调用链。过期或已经答复的调用返回 HTTP 409。工具目录发生变化时，可以根据请求提供的聊天记录重放。
-4. 本轮回答结束后，专用进程退出。下一轮带工具的用户请求会重新启动进程。普通 ACP 请求可复用常驻进程，`print` 模式则每个请求都会启动新进程。
+3. 一个工具结果最多等待 **150 秒**，整条调用链受 `request_timeout` 限制，同时最多有 **4 条**活跃的调用链。过期或已经答复的调用返回 HTTP 409。工具目录发生变化时，可以根据请求提供的聊天记录重放。
+4. 本轮回答结束后，专用进程退出。下一轮带工具的用户请求会重新启动进程。普通 ACP 请求可复用常驻进程。
 
 ## 工作目录与权限
 
@@ -292,7 +275,7 @@ plugins:
 
 ## 为什么使用官方 CLI
 
-Google 将 Antigravity CLI 的无头模式作为脚本和 CI 使用的程序化接口，支持 JSON/NDJSON 输出、模型选择、权限控制以及由标准输入驱动的会话。AgyRelay 通过这些 CLI 接口工作。Google 登录、账号会话、模型访问、权限检查以及与上游服务的通信均由 `agy` 管理，插件无需获取账号的会话令牌。
+AgyRelay 通过官方 CLI 的 ACP 接口发送请求。Google 登录、账号会话、模型访问、权限检查以及与上游服务的通信均由 `agy` 管理，插件无需获取账号的会话令牌。
 
 ## 开发与测试
 

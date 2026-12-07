@@ -32,7 +32,10 @@ func TestPrepareExecutionPinsOrReplaysConversation(t *testing.T) {
 		]}`),
 	}
 	run, err := prepareExecution(req)
-	if err != nil || run.opts.ConversationID != "native-session" || run.prompt != "Next turn" {
+	if err == nil {
+		defer endACPWork()
+	}
+	if err != nil || run.opts.ConversationID != "native-session" || testACPPrompt(t, run) != "Next turn" {
 		t.Fatalf("resume should send just the new turn and native ID: %+v, %v", run, err)
 	}
 	req.AuthMetadata["home"] = alternate
@@ -42,7 +45,10 @@ func TestPrepareExecutionPinsOrReplaysConversation(t *testing.T) {
 	req.Headers = make(http.Header)
 	req.Headers.Set(handoffHeader, "true")
 	run, err = prepareExecution(req)
-	if err != nil || run.opts.ConversationID != "" || !strings.Contains(run.prompt, "Earlier question") || !strings.Contains(run.prompt, "Earlier answer") || !strings.Contains(run.prompt, "Next turn") {
+	if err == nil {
+		defer endACPWork()
+	}
+	if err != nil || run.opts.ConversationID != "" || !strings.Contains(testACPPrompt(t, run), "Earlier question") || !strings.Contains(testACPPrompt(t, run), "Earlier answer") || !strings.Contains(testACPPrompt(t, run), "Next turn") {
 		t.Fatalf("handoff should clear the native ID and keep the transcript: %+v, %v", run, err)
 	}
 	req.AuthMetadata["home"] = owner
@@ -56,9 +62,26 @@ func TestPrepareExecutionPinsOrReplaysConversation(t *testing.T) {
 	}
 	req.Payload = []byte(`{"conversation_id":"` + id + `","agy_replay_summary":"Prior chat summary","messages":[{"role":"user","content":"Next turn"}]}`)
 	run, err = prepareExecution(req)
-	if err != nil || run.opts.ConversationID != "" || !strings.Contains(run.prompt, "Prior chat summary") {
+	if err == nil {
+		defer endACPWork()
+	}
+	if err != nil || run.opts.ConversationID != "" || !strings.Contains(testACPPrompt(t, run), "Prior chat summary") {
 		t.Fatalf("handoff may replay a supplied summary: %+v, %v", run, err)
 	}
+}
+
+func testACPPrompt(t *testing.T, run agyExecution) string {
+	t.Helper()
+	body, err := decodeChatRequest(run.req.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks, paths, err := buildACPBlocks(body, run.opts, run.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseMediaRefs(paths)
+	return blocks[0]["text"].(string)
 }
 
 func TestManagedSessionCannotResumeThroughDefaultHomeFallback(t *testing.T) {

@@ -92,7 +92,6 @@ func setupFakeACP(t *testing.T) (Config, string, string, string) {
 
 	cfg := DefaultConfig()
 	cfg.BinaryPath = bin
-	cfg.Mode = ModeACP
 	cfg.Workdir = dir
 	resetACPQuiesceForTest()
 	SetConfig(cfg)
@@ -102,26 +101,6 @@ func setupFakeACP(t *testing.T) (Config, string, string, string) {
 		SetConfig(DefaultConfig())
 	})
 	return cfg, pidLog, modelLog, promptLog
-}
-
-func TestConfigModeParsingAndDefault(t *testing.T) {
-	cfg, err := ParseConfig(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Mode != ModeACP {
-		t.Fatalf("default Mode = %q, want %q", cfg.Mode, ModeACP)
-	}
-	cfg, err = ParseConfig([]byte("mode: acp\nconv_debug_file: ~/conv.jsonl\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Mode != ModeACP || !strings.HasSuffix(cfg.ConvDebugFile, "conv.jsonl") {
-		t.Fatalf("parsed config = %+v", cfg)
-	}
-	if _, err := ParseConfig([]byte("mode: invalid\n")); err == nil {
-		t.Fatal("expected error for invalid mode")
-	}
 }
 
 func TestACPModelChoiceSupportsExtendedEfforts(t *testing.T) {
@@ -144,6 +123,7 @@ func TestACPModelChoiceSupportsExtendedEfforts(t *testing.T) {
 }
 
 func TestACPResidentExecutionAndSessionReuse(t *testing.T) {
+	setTestConversationConfig(t)
 	useTempModelCache(t)
 	_, pidLog, modelLog, promptLog := setupFakeACP(t)
 	acctHome := t.TempDir()
@@ -173,8 +153,8 @@ func TestACPResidentExecutionAndSessionReuse(t *testing.T) {
 	if content1 != "acp ok (sess-2)" {
 		t.Fatalf("unexpected turn 1 response: %s", resp1.Payload)
 	}
-	if _, exists := body1["conversation_id"]; exists {
-		t.Fatalf("ACP response must not expose raw session ID as conversation_id: %s", resp1.Payload)
+	if id, _ := body1["conversation_id"].(string); !strings.HasPrefix(id, conversationPrefix) {
+		t.Fatalf("ACP response must expose a signed conversation ID: %s", resp1.Payload)
 	}
 	usage := body1["usage"].(map[string]any)
 	// inputTokens(10) + cachedReadTokens(5) = 15 prompt_tokens
@@ -220,18 +200,52 @@ func TestACPResidentExecutionAndSessionReuse(t *testing.T) {
 	}
 }
 
-func TestUseACPFallsBackToPrintForConversationID(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.Mode = ModeACP
-	if !useACP(cfg, agyOptions{}) {
-		t.Fatal("expected ACP when mode=acp and no conversation_id")
+func TestACPExplicitSessionResumesWithoutHistory(t *testing.T) {
+	setTestConversationConfig(t)
+	useTempModelCache(t)
+	_, _, _, logPath := setupFakeACP(t)
+	req := Request{Payload: []byte(`{"messages":[{"role":"user","content":"remember this"}]}`)}
+	first, err := Execute(req)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if useACP(cfg, agyOptions{ConversationID: "agy.v1.abc"}) {
-		t.Fatal("requests with conversation_id must stay on print mode")
+	id := first.Headers.Get(ConversationHeader)
+	if id == "" {
+		t.Fatal("missing conversation ID")
 	}
-	cfg.Mode = ModePrint
-	if useACP(cfg, agyOptions{}) {
-		t.Fatal("mode=print must not use ACP")
+	req.Headers = make(http.Header)
+	req.Headers.Set(ConversationHeader, id)
+	req.Payload = []byte(`{"messages":[{"role":"user","content":"/usage"}]}`)
+	second, err := Execute(req)
+	if err != nil || second.Headers.Get(ConversationHeader) != id {
+		t.Fatalf("could not resume the same session: %v", err)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(turns) != 2 || !strings.Contains(turns[1], "--- message role=user ---") ||
+		strings.Contains(turns[1], "remember this") {
+		t.Fatalf("unexpected resumed prompt: %v", turns)
+	}
+	// This fake agent does not advertise disk restore. It must never silently start over.
+	closeAllACP()
+	if _, err := Execute(req); err == nil || AsError(err).HTTPStatus != http.StatusConflict {
+		t.Fatalf("unsupported disk restoration: %v", err)
+	}
+}
+
+func TestCountTokensIncludesEarlierMessagesOnResume(t *testing.T) {
+	setTestConversationConfig(t)
+	originalHome := t.TempDir()
+	id := conversationRef{NativeID: "sid", Home: SessionHome(originalHome), Managed: true}.clientID()
+	req := Request{AuthID: "owner", AuthMetadata: map[string]any{"home": originalHome}, Headers: make(http.Header)}
+	req.Headers.Set(ConversationHeader, id)
+	req.Payload = []byte(`{"messages":[{"role":"user","content":"` + strings.Repeat("x", 30000) +
+		`"},{"role":"assistant","content":"ok"},{"role":"user","content":"next"}]}`)
+	if n, err := CountTokens(req); err != nil || n < 7500 {
+		t.Fatalf("full transcript count = %d, err = %v", n, err)
 	}
 }
 
@@ -577,6 +591,7 @@ func TestACPPlanSessionReuseSkipsHistoricalAttachmentFetch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planACP failed on cached session with expired historical URL: %v", err)
 	}
+	defer plan2.release()
 	if plan2.reuse == nil || plan2.reuse.sessionID != "sess-hist" {
 		t.Fatalf("expected retained session reuse, got %+v", plan2.reuse)
 	}
@@ -681,6 +696,7 @@ func TestACPFollowUpMediaFailureKeepsRetainedSessionAndWorkdirScope(t *testing.T
 	if err != nil {
 		t.Fatalf("expected retry to succeed: %v", err)
 	}
+	defer plan2.release()
 	if plan2.reuse == nil || plan2.reuse.sessionID != "sess-retain" {
 		t.Fatalf("expected retained session sess-retain on retry, got %+v", plan2.reuse)
 	}
@@ -775,7 +791,7 @@ func TestACPProtectedMediaCountLimitAndWriteCancellationAndTempShutdown(t *testi
 }
 
 func TestACPMaxPromptActionErrorReturns413AndRestoresSession(t *testing.T) {
-	SetConfig(Config{BinaryPath: "agy", Mode: ModeACP, MaxPromptBytes: 20000, MaxPromptAction: PromptActionError})
+	SetConfig(Config{BinaryPath: "agy", MaxPromptBytes: 20000, MaxPromptAction: PromptActionError})
 	t.Cleanup(func() {
 		dropAllConvs()
 		SetConfig(DefaultConfig())
@@ -816,7 +832,11 @@ func TestACPMaxPromptActionErrorReturns413AndRestoresSession(t *testing.T) {
 	if !errors.As(err, &pe) || pe.HTTPStatus != http.StatusRequestEntityTooLarge || pe.Code != CodeRequestScoped {
 		t.Fatalf("expected 413 %s for oversized ACP follow-up, got %v", CodeRequestScoped, err)
 	}
-	if restored := takeConv(key); restored == nil || restored.sessionID != "sess-1" {
+	restored, release, _ := claimConv(key, cfg.AccountHome, "")
+	if release != nil {
+		defer release()
+	}
+	if restored == nil || restored.sessionID != "sess-1" {
 		t.Fatalf("expected cached ACP session to be restored after 413 error, got %+v", restored)
 	}
 }

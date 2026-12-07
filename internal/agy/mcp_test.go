@@ -53,6 +53,7 @@ func TestMCPPermissions(t *testing.T) {
 // Run by TestMain as an agy child. It opens the actual embedded nc relay, then
 // blocks its original ACP prompt on two native tool calls, just like agy.
 func fakeMCPAgent() error {
+	sid := fmt.Sprintf("fake-native-%d", os.Getpid())
 	decoder := json.NewDecoder(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
 	relay := exec.Command("nc", "127.0.0.1", "1")
@@ -95,7 +96,7 @@ func fakeMCPAgent() error {
 			if err != nil || !strings.Contains(string(list.Result), "private_schema_marker") {
 				return fmt.Errorf("MCP catalog %s: %v", list.Result, err)
 			}
-			result = map[string]any{"sessionId": "fake-native"}
+			result = map[string]any{"sessionId": sid}
 		case "session/prompt":
 			if strings.Contains(string(req.Params), "private_schema_marker") || strings.Contains(string(req.Params), "CLIENT-SIDE TOOL CALLING") {
 				return fmt.Errorf("schema leaked into session/prompt")
@@ -111,7 +112,7 @@ func fakeMCPAgent() error {
 						return fmt.Errorf("invalid MCP result")
 					}
 					update := map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": data.Content[0].Text}}
-					_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": "fake-native", "update": update}})
+					_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": sid, "update": update}})
 				}
 			}
 			result = map[string]string{"stopReason": "end_turn"}
@@ -142,7 +143,7 @@ func ExerciseMCPRoundTrip(t *testing.T, checkAccount func([]byte)) {
 		t.Fatal(err)
 	}
 	cfg.ACPToolTransport = "mcp"
-	cfg.PrintTimeout = "12s"
+	cfg.RequestTimeout = "12s"
 	opts := agyOptions{HasTools: true}
 	req := Request{AuthID: "account", Headers: http.Header{}}
 	chat := chatCompletionRequest{Messages: []chatMessage{{Role: "user", Content: json.RawMessage(`"lookup"`)}}, Tools: []json.RawMessage{json.RawMessage(`{"type":"function","function":{"name":"lookup","description":"private_schema_marker","parameters":{"type":"object"}}}`)}}
@@ -161,6 +162,10 @@ func ExerciseMCPRoundTrip(t *testing.T, checkAccount func([]byte)) {
 	}
 	t.Cleanup(func() { mcpTurns.cancelExcept(nil) })
 	result := first
+	if first.ConversationID == "" {
+		t.Fatal("missing ACP session ID on parked tool call")
+	}
+	opts.ConversationID = first.ConversationID
 	for step := 0; step < 2; step++ {
 		if len(result.nativeCalls) != 1 || result.nativeCalls[0].Function.Name != "lookup" {
 			t.Fatalf("missing native call: %+v", result)
@@ -180,6 +185,11 @@ func ExerciseMCPRoundTrip(t *testing.T, checkAccount func([]byte)) {
 				t.Fatalf("misrouted result: %v", err)
 			}
 			req.AuthID = "account"
+			opts.ConversationID = "different-session"
+			if _, err := do(); mcpErrorStatus(err) != 409 {
+				t.Fatalf("tool result with the wrong conversation: %v", err)
+			}
+			opts.ConversationID = first.ConversationID
 			tool := &chat.Messages[len(chat.Messages)-1]
 			valid := tool.Content
 			tool.Content = json.RawMessage(`[{"type":"unsupported"}]`)

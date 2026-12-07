@@ -27,37 +27,87 @@ const (
 type acpConv struct {
 	client    *acpClient
 	sessionID string
+	info      acpSessionInfo
 	lastUsed  time.Time
 }
 
+type sessionKey struct{ home, id string }
+
 var acpConvs = struct {
 	sync.Mutex
-	m map[string]*acpConv
-}{m: map[string]*acpConv{}}
+	m    map[string]*acpConv
+	busy map[sessionKey]int
+}{m: map[string]*acpConv{}, busy: map[sessionKey]int{}}
 
-// takeConv removes the conversation stored under key, so two requests never share a live turn.
-func takeConv(key string) *acpConv {
+// Claim by transcript or explicit ID under the same lock. A transcript miss can replay in a new
+// session, but an explicit ID must never split a conversation or attach to another in-flight turn.
+func claimConv(key, home, id string) (*acpConv, func(), error) {
 	acpConvs.Lock()
-	c := acpConvs.m[key]
-	delete(acpConvs.m, key)
-	acpConvs.Unlock()
-	if c == nil || !c.client.alive() {
-		return nil
+	defer acpConvs.Unlock()
+	ref := sessionKey{home, id}
+	if id != "" {
+		if acpConvs.busy[ref] != 0 {
+			return nil, nil, NewError(CodeRequestScoped, "This conversation is busy. Retry after the current turn.", 409)
+		}
+		for k, conv := range acpConvs.m {
+			if conv.sessionID == id && conv.client.home == home {
+				key = k
+				break
+			}
+		}
 	}
-	return c
+	c := acpConvs.m[key]
+	if key != "" {
+		delete(acpConvs.m, key)
+	}
+	if c != nil && !c.client.alive() {
+		c = nil
+	}
+	if id == "" {
+		if c == nil {
+			return nil, nil, nil
+		}
+		ref = sessionKey{c.client.home, c.sessionID}
+		if acpConvs.busy[ref] != 0 {
+			acpConvs.m[key] = c
+			return nil, nil, nil
+		}
+	}
+	return c, holdSessionLocked(ref), nil
+}
+
+func holdSessionLocked(ref sessionKey) func() {
+	acpConvs.busy[ref]++
+	return func() {
+		acpConvs.Lock()
+		defer acpConvs.Unlock()
+		acpConvs.busy[ref]--
+		if acpConvs.busy[ref] == 0 {
+			delete(acpConvs.busy, ref)
+		}
+	}
+}
+
+// Reserve the ID before eviction so a pending close cannot cancel a subsequent explicit resume.
+func evictConvLocked(c *acpConv) {
+	release := holdSessionLocked(sessionKey{c.client.home, c.sessionID})
+	safeGo("closeConv", func() {
+		defer release()
+		c.client.closeSession(c.sessionID)
+	})
 }
 
 func putConv(key string, c *acpConv) {
 	c.lastUsed = time.Now()
-	var evict []*acpConv
+
 	acpConvs.Lock()
 	if old := acpConvs.m[key]; old != nil && old != c {
-		evict = append(evict, old)
+		evictConvLocked(old)
 	}
 	acpConvs.m[key] = c
 	for k, v := range acpConvs.m {
 		if v != c && (time.Since(v.lastUsed) > acpConvIdleTTL || !v.client.alive()) {
-			evict = append(evict, v)
+			evictConvLocked(v)
 			delete(acpConvs.m, k)
 		}
 	}
@@ -70,13 +120,9 @@ func putConv(key string, c *acpConv) {
 			}
 		}
 		delete(acpConvs.m, oldestKey)
-		evict = append(evict, oldest)
+		evictConvLocked(oldest)
 	}
 	acpConvs.Unlock()
-	for _, v := range evict {
-		v := v
-		safeGo("closeConv", func() { v.client.closeSession(v.sessionID) })
-	}
 }
 
 // restoreConv puts an unused conversation back unless a newer entry already replaced key.
@@ -84,18 +130,15 @@ func restoreConv(key string, c *acpConv) {
 	if c == nil || !c.client.alive() {
 		return
 	}
-	closeUnused := false
+
 	acpConvs.Lock()
 	if existing := acpConvs.m[key]; existing == nil {
 		c.lastUsed = time.Now()
 		acpConvs.m[key] = c
 	} else if existing != c {
-		closeUnused = true
+		evictConvLocked(c)
 	}
 	acpConvs.Unlock()
-	if closeUnused {
-		safeGo("closeConv", func() { c.client.closeSession(c.sessionID) })
-	}
 }
 
 func dropAllConvs() {
@@ -107,18 +150,19 @@ func dropAllConvs() {
 // acpPlan carries the prompts for a request: when a stored session matches the history, only
 // follow is built up front so historical attachment URLs are only fetched on a cache miss/replay.
 type acpPlan struct {
-	full      []acpPromptBlock
-	hasFull   bool
-	follow    []acpPromptBlock
-	reuse     *acpConv
-	scope     string
-	tools     []json.RawMessage
-	messages  []chatMessage
-	chatReq   chatCompletionRequest
-	opts      agyOptions
-	cfg       Config
-	debug     string
-	mediaRefs []string
+	full         []acpPromptBlock
+	hasFull      bool
+	follow       []acpPromptBlock
+	reuse        *acpConv
+	scope        string
+	tools        []json.RawMessage
+	messages     []chatMessage
+	chatReq      chatCompletionRequest
+	opts         agyOptions
+	cfg          Config
+	debug        string
+	releaseClaim func()
+	mediaRefs    []string
 }
 
 func (p *acpPlan) ensureFull() ([]acpPromptBlock, error) {
@@ -135,7 +179,11 @@ func (p *acpPlan) ensureFull() ([]acpPromptBlock, error) {
 	return p.full, nil
 }
 
-func (p *acpPlan) releaseMedia() {
+func (p *acpPlan) release() {
+	if p.releaseClaim != nil {
+		p.releaseClaim()
+		p.releaseClaim = nil
+	}
 	if len(p.mediaRefs) > 0 {
 		releaseMediaRefs(p.mediaRefs)
 		p.mediaRefs = nil
@@ -160,8 +208,21 @@ func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
 		cfg:      cfg,
 		debug:    cfg.ConvDebugFile,
 	}
+	if opts.ConversationID != "" {
+		blocks, err := plan.ensureFull()
+		if err != nil {
+			return nil, err
+		}
+		plan.follow = blocks
+		plan.reuse, plan.releaseClaim, err = claimConv("", cfg.AccountHome, opts.ConversationID)
+		if err != nil {
+			plan.release()
+			return nil, err
+		}
+		return plan, nil
+	}
 	last := lastAssistantIndex(chatReq.Messages)
-	if last < 0 || last == len(chatReq.Messages)-1 {
+	if last < 0 || last == len(chatReq.Messages)-1 || strings.EqualFold(req.Headers.Get(handoffHeader), "true") {
 		convDebug(plan.debug, map[string]any{"event": "lookup", "skip": "no assistant turn", "n": len(chatReq.Messages), "src": req.SourceFormat})
 		if _, err := plan.ensureFull(); err != nil {
 			return nil, err
@@ -169,7 +230,8 @@ func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
 		return plan, nil
 	}
 	key := convKey(plan.scope, plan.tools, chatReq.Messages[:last+1])
-	conv := takeConv(key)
+	conv, release, _ := claimConv(key, cfg.AccountHome, "")
+	plan.releaseClaim = release
 	convDebug(plan.debug, map[string]any{"event": "lookup", "key": key[:12], "hit": conv != nil, "n": len(chatReq.Messages),
 		"tools": len(chatReq.Tools), "scope": plan.scope, "src": req.SourceFormat, "msgs": describeMessages(chatReq.Messages[:last+1])})
 	if conv != nil {
@@ -187,6 +249,7 @@ func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
 			return plan, nil
 		}
 		restoreConv(key, conv)
+		plan.release()
 		return nil, err
 	}
 	if _, err := plan.ensureFull(); err != nil {
@@ -201,7 +264,12 @@ func (p *acpPlan) retainConv(conv *acpConv, reply string, toolCalls []toolcall.C
 		return
 	}
 	if !isToolCall && strings.TrimSpace(reply) == "" {
-		safeGo("closeConv", func() { conv.client.closeSession(conv.sessionID) })
+		conv.client.closeSession(conv.sessionID)
+		return
+	}
+	if p.opts.ConversationID != "" {
+		// The client may have sent only the latest message. Never index this as a full transcript.
+		putConv("id:"+conv.client.home+"\x00"+conv.sessionID, conv)
 		return
 	}
 	assistant := chatMessage{Role: "assistant"}

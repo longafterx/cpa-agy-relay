@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,8 +18,7 @@ import (
 	"github.com/longafterx/cpa-agy-relay/internal/process"
 )
 
-// Antigravity reports per-account usage limits through the `/usage` slash command:
-// models are grouped, and every group has a weekly and a five-hour bucket.
+// Both CLI quota commands return the same report with per-model-group buckets.
 
 type agyLimitBucket struct {
 	ID                string   `json:"id"`
@@ -123,7 +123,10 @@ func parseAgyUsageOutput(raw []byte) (Limits, error) {
 	if !strings.EqualFold(out.Status, "SUCCESS") {
 		return Limits{}, fmt.Errorf("usage command ended with status %q: %s", out.Status, out.Error)
 	}
-	if out.Command == nil || len(out.Command.Data.Groups) == 0 {
+	if out.Command == nil || out.Command.Name != "usage" {
+		return Limits{}, fmt.Errorf("agy returned a response without a usage command report")
+	}
+	if len(out.Command.Data.Groups) == 0 {
 		return Limits{}, fmt.Errorf("usage command returned no limit groups")
 	}
 	return out.Command.Data, nil
@@ -135,33 +138,72 @@ func fetchAgyLimits(cfg Config) (Limits, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	// Slash commands are deliberately enabled here: the prompt is our fixed "/usage", never client text.
-	binPath := ResolveBinaryPath(cfg.BinaryPath)
-	cmd := exec.CommandContext(ctx, binPath, "--output-format", "json", "--print-timeout", "30s")
+	cfg.BinaryPath = ResolveBinaryPath(cfg.BinaryPath)
+	version, err := runQuotaCommand(ctx, cfg, "--version")
+	if err != nil {
+		return Limits{}, err
+	}
+	args, err := quotaCommandArgs(string(version))
+	if err != nil {
+		return Limits{}, err
+	}
+	raw, err := runQuotaCommand(ctx, cfg, args...)
+	if err != nil {
+		return Limits{}, err
+	}
+	return parseAgyUsageOutput(raw)
+}
+
+// Choose the built-in command before running it. Older CLIs can interpret unknown commands as prompts.
+func quotaCommandArgs(version string) ([]string, error) {
+	version = strings.TrimSpace(version)
+	parts := strings.Split(strings.TrimPrefix(version, "v"), ".")
+	var release [3]uint64
+	if len(parts) != len(release) {
+		return nil, fmt.Errorf("unrecognized agy release %q for quota tracking", version)
+	}
+	for i, part := range parts {
+		n, err := strconv.ParseUint(part, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("unrecognized agy release %q for quota tracking", version)
+		}
+		release[i] = n
+	}
+	switch {
+	case slices.Compare(release[:], []uint64{1, 5, 22}) >= 0:
+		return []string{"usage", "--json"}, nil
+	case slices.Compare(release[:], []uint64{1, 1, 11}) >= 0:
+		// The CLI handles this fixed slash command without starting a model turn.
+		return []string{"-p", "/usage", "--output-format", "json"}, nil
+	default:
+		return nil, fmt.Errorf("quota tracking requires agy 1.1.11 or later (installed %s)", version)
+	}
+}
+
+func runQuotaCommand(ctx context.Context, cfg Config, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, cfg.BinaryPath, args...)
 	if cfg.Workdir != "" {
 		cmd.Dir = cfg.Workdir
 	}
 	applyAccountEnv(cmd, cfg)
 	process.ConfigureGroup(cmd)
-	cmd.Stdin = strings.NewReader("/usage\n")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
-		return Limits{}, classifyAgyError(err, stderr.String())
+		return nil, classifyAgyError(err, stderr.String())
 	}
 	process.Children.Add(cmd)
 	errWait := cmd.Wait()
 	process.Children.Remove(cmd)
 
-	limits, err := parseAgyUsageOutput(stdout.Bytes())
-	if err != nil {
-		if errWait != nil {
-			return Limits{}, classifyAgyError(errWait, stderr.String())
-		}
-		return Limits{}, err
+	if ctx.Err() != nil {
+		return nil, classifyAgyError(ctx.Err(), stderr.String())
 	}
-	return limits, nil
+	if errWait != nil {
+		return nil, classifyAgyError(errWait, stderr.String())
+	}
+	return stdout.Bytes(), nil
 }
 
 type limitsCache struct {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,8 +44,39 @@ func TestParseAgyUsageOutput(t *testing.T) {
 	if len(limits.Groups) != 2 || len(limits.Groups[1].Buckets) != 2 {
 		t.Fatalf("unexpected groups: %#v", limits.Groups)
 	}
-	if _, err := parseAgyUsageOutput([]byte(`{"status":"ERROR","error":"boom"}`)); err == nil {
-		t.Fatal("expected error for failed usage command")
+	for _, raw := range []string{
+		`{"status":"ERROR","error":"boom"}`,
+		`{"status":"SUCCESS","response":"model text"}`,
+		`{"status":"SUCCESS","command":{"name":"other","data":{"groups":[{}]}}}`,
+	} {
+		if _, err := parseAgyUsageOutput([]byte(raw)); err == nil {
+			t.Fatal("expected error for invalid usage report", raw)
+		}
+	}
+}
+
+func TestQuotaCommandArgs(t *testing.T) {
+	legacy := []string{"-p", "/usage", "--output-format", "json"}
+	standalone := []string{"usage", "--json"}
+	for _, tt := range []struct {
+		version string
+		want    []string
+	}{
+		{version: "1.1.10"},
+		{version: "1.1.11", want: legacy},
+		{version: "1.5.20", want: legacy},
+		{version: "1.5.21", want: legacy},
+		{version: "1.5.22", want: standalone},
+		{version: "v2.0.0\n", want: standalone},
+		{version: "unknown"},
+		{version: "1.5.x"},
+	} {
+		t.Run(strings.TrimSpace(tt.version), func(t *testing.T) {
+			got, err := quotaCommandArgs(tt.version)
+			if (err != nil) != (tt.want == nil) || !slices.Equal(got, tt.want) {
+				t.Fatalf("got %v, %v; want %v", got, err, tt.want)
+			}
+		})
 	}
 }
 
@@ -170,8 +202,8 @@ func TestClassifyAgyErrorStructured(t *testing.T) {
 		t.Fatalf("duplicated message: %q", pe.Message)
 	}
 
-	timeout := `AGY_ERROR: {"short_error":"print timeout after 30s","status":"DEADLINE_EXCEEDED","retryable":false,"reason":"print_timeout"}`
-	if pe := AsError(classifyAgyError(errors.New("print timeout after 30s"), timeout)); pe.HTTPStatus != http.StatusGatewayTimeout {
+	timeout := `AGY_ERROR: {"short_error":"request deadline exceeded","status":"DEADLINE_EXCEEDED","retryable":false}`
+	if pe := AsError(classifyAgyError(errors.New("request deadline exceeded"), timeout)); pe.HTTPStatus != http.StatusGatewayTimeout {
 		t.Fatalf("timeout status = %d", pe.HTTPStatus)
 	}
 }

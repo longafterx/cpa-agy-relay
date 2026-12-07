@@ -12,7 +12,7 @@ func TestParsePluginConfig(t *testing.T) {
 enabled: true
 binary_path: "/opt/bin/agy"
 workdir: '/tmp/project'
-print_timeout: 12m
+request_timeout: 12m
 dangerously_skip_permissions: true
 sandbox: false
 reasoning_effort: high
@@ -28,8 +28,8 @@ store:
 	if cfg.Workdir != "/tmp/project" {
 		t.Fatalf("Workdir = %q", cfg.Workdir)
 	}
-	if cfg.PrintTimeout != "12m" {
-		t.Fatalf("PrintTimeout = %q", cfg.PrintTimeout)
+	if cfg.RequestTimeout != "12m" {
+		t.Fatalf("RequestTimeout = %q", cfg.RequestTimeout)
 	}
 	if !cfg.DangerouslySkipPermissions {
 		t.Fatal("expected dangerously_skip_permissions=true")
@@ -43,8 +43,10 @@ store:
 }
 
 func TestParsePluginConfigRejectsBadTimeout(t *testing.T) {
-	if _, err := ParseConfig([]byte("print_timeout: forever\n")); err == nil {
-		t.Fatal("expected invalid timeout error")
+	for _, value := range []string{"forever", "-1m", "0s"} {
+		if _, err := ParseConfig([]byte("request_timeout: " + value)); err == nil {
+			t.Fatalf("expected invalid timeout for %q", value)
+		}
 	}
 }
 

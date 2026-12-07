@@ -9,11 +9,11 @@ import (
 	"strings"
 )
 
-// validateStagingDirPrivacy keeps the staged prompt inside a user-scoped
+// validateStagingDirPrivacy keeps the media cache inside a user-scoped
 // directory. Go reports 0777 for any writable directory on Windows regardless of
 // its ACL and stdlib cannot inspect ACLs, so instead of a mode check the root must
 // live under %LOCALAPPDATA% (os.UserCacheDir) or the user profile. That way a
-// TEMP/TMP redirected to a shared location cannot expose staged prompts to other
+// TEMP/TMP redirected to a shared location cannot expose cached attachments to other
 // local accounts, without pulling in golang.org/x/sys/windows for a DACL check.
 func validateStagingDirPrivacy(dir string, info os.FileInfo) error {
 	if !info.IsDir() {
@@ -31,7 +31,7 @@ func validateStagingDirPrivacy(dir string, info os.FileInfo) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("staging directory %s is outside the user profile; point TEMP at a private directory or set max_prompt_bytes: 0", dir)
+	return fmt.Errorf("staging directory %s is outside the user profile; point TEMP at a private directory or configure workdir", dir)
 }
 
 // isPathWithin reports whether path is base or below it, comparing cleaned

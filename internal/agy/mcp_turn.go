@@ -9,22 +9,24 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
 type mcpTurn struct {
-	authID string
-	ctx    context.Context
-	cancel context.CancelFunc
-	scope  string
-	home   string
-	bridge *mcpBridge
-	text   chan string
-	done   chan struct{}
-	result agyResult
-	err    error
+	sessionID atomic.Pointer[string]
+	authID    string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	scope     string
+	home      string
+	bridge    *mcpBridge
+	text      chan string
+	done      chan struct{}
+	result    agyResult
+	err       error
 }
 
 func mcpScope(req Request, cfg Config, opts agyOptions) string {
@@ -89,7 +91,7 @@ func (t *mcpTurn) next(ctx context.Context, messages []chatMessage, required boo
 			if onText != nil {
 				if err := onText(chunk); err != nil {
 					t.cancel()
-					return agyResult{}, errACPClientGone
+					return agyResult{}, err
 				}
 			}
 		case call := <-t.bridge.calls:
@@ -101,7 +103,7 @@ func (t *mcpTurn) next(ctx context.Context, messages []chatMessage, required boo
 				t.cancel()
 				return agyResult{}, err
 			}
-			return agyResult{nativeMCP: true, nativeCalls: []toolcall.Call{call.call}, Response: segment.String()}, nil
+			return agyResult{ConversationID: *t.sessionID.Load(), nativeMCP: true, nativeCalls: []toolcall.Call{call.call}, Response: segment.String()}, nil
 		case <-t.done:
 			result := t.result
 			result.Response = segment.String()
@@ -151,6 +153,9 @@ func executeNativeMCP(ctx context.Context, req Request, cfg Config, opts agyOpti
 		if err != nil {
 			return agyResult{}, err
 		}
+		if opts.ConversationID != "" && opts.ConversationID != *w.turn.sessionID.Load() {
+			return agyResult{}, NewError(CodeRequestScoped, "MCP call belongs to a different conversation", 409)
+		}
 		changed := chat.Tools != nil && !reflect.DeepEqual(catalog, w.turn.bridge.catalog)
 		if chat.ToolChoice == "none" && len(w.turn.bridge.catalog.tools) > 0 {
 			changed = true
@@ -178,6 +183,7 @@ func executeNativeMCP(ctx context.Context, req Request, cfg Config, opts agyOpti
 		// The IDE catalog belongs to the process. Rebuild from the client's
 		// transcript when it changes, so an old tool can never be offered.
 		w.turn.cancel()
+		opts.ConversationID = "" // Rebuild from the full transcript with the new catalog.
 		select {
 		case <-w.turn.done:
 		case <-ctx.Done():
@@ -190,7 +196,7 @@ func executeNativeMCP(ctx context.Context, req Request, cfg Config, opts agyOpti
 		return agyResult{}, err
 	}
 	// The upstream turn outlives the first HTTP response while Codex executes a tool.
-	life, cancel := context.WithTimeout(context.Background(), commandTimeout(cfg))
+	life, cancel := context.WithTimeout(context.Background(), requestTimeout(cfg))
 	t := &mcpTurn{
 		authID: req.AuthID, home: cfg.AccountHome, scope: scope,
 		ctx: life, cancel: cancel, text: make(chan string), done: make(chan struct{}),
@@ -229,13 +235,36 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock) (agy
 	if err != nil {
 		return agyResult{}, err
 	}
-	defer untrackTempACP(c)
-	defer c.shutdown(errors.New("native MCP turn ended"))
-	info, err := c.newSession(t.ctx, t.bridge.dir)
+	var release func()
+	defer func() {
+		c.shutdown(errors.New("native MCP turn ended"))
+		untrackTempACP(c)
+		if release != nil {
+			release()
+		}
+	}()
+	if opts.ConversationID != "" && c.resumeMethod != "" {
+		var cached *acpConv
+		cached, release, err = claimConv("", cfg.AccountHome, opts.ConversationID)
+		if err != nil {
+			return agyResult{}, err
+		}
+		if cached != nil {
+			cached.client.closeSession(cached.sessionID)
+		}
+	}
+	info, err := c.openSession(t.ctx, t.bridge.dir, opts.ConversationID)
 	if err != nil {
 		return agyResult{}, c.wrapErr(err)
 	}
 	sid := info.SessionID
+	if opts.ConversationID == "" {
+		_, release, err = claimConv("", cfg.AccountHome, sid)
+		if err != nil {
+			return agyResult{}, err
+		}
+	}
+	t.sessionID.Store(&sid)
 	if err := setACPModel(t.ctx, c, info, opts); err != nil {
 		return agyResult{}, err
 	}

@@ -20,7 +20,7 @@
 Spawning host processes requires rigorous lifecycle management to prevent process leaks and zombie processes. `cpa-agy-relay` enforces the following guarantees:
 
 - **Dedicated Process Groups**: Every spawned `agy` execution is assigned to its own dedicated process group (`Setpgid: true` on POSIX/Unix systems; `CREATE_NEW_PROCESS_GROUP` on Windows).
-- **Proactive Context Cancellation**: The execution is tied directly to the HTTP request context. Upon request completion, client disconnect, or timeout, Go's `cmd.Cancel` hook issues a termination signal to the entire process group (`SIGKILL` to `-pgid` on Unix), ensuring that neither `agy` nor any background workers/sub-tools linger.
+- **ACP turn cancellation**: A timeout or rejected stream update cancels the active turn. A resident agy process can serve additional sessions until the plugin retires it.
 - **Central Process Registry**: Every active command is tracked in a thread-safe registry. When the plugin is unloaded or CLIProxyAPI shuts down (`cliproxyPluginShutdown`), all registered process trees across the host are immediately and completely reaped.
 - **Pipe Drain Deadlock Prevention**: Commands enforce a strict `WaitDelay` to guarantee that abandoned I/O pipes cannot cause process hangs.
 
@@ -41,7 +41,7 @@ To prevent command injection, binary substitution, or PATH manipulation attacks:
 
 - **Canonical Path Resolution**: Configured working directories (`workdir`) are cleaned and resolved to absolute paths (`filepath.Clean` and `filepath.Abs`) to prevent directory traversal (`../`).
 - **Directory Verification**: The resolved path is verified to exist and be a valid directory before execution.
-- **Scoped Image Cache**: Decoded base64 images are written strictly to `<workdir>/.cliproxy_cache/images/` using SHA-256 content hashes, avoiding filesystem contamination.
+- **ACP attachments**: Images travel as ACP image blocks. File-backed media use a bounded cache with per-request references.
 
 ---
 

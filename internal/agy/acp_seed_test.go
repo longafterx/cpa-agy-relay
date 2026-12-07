@@ -62,7 +62,7 @@ func TestSeededACPFullAndFollowUp(t *testing.T) {
 			deltas.WriteString(s)
 			return nil
 		}, nil, nil)
-		plan.releaseMedia()
+		defer plan.release()
 		if err != nil {
 			t.Fatal(err)
 		}

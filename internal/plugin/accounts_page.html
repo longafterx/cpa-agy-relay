@@ -122,8 +122,8 @@
   <details>
     <summary data-zh="多个账号如何分配请求">How multiple accounts work</summary>
     <p data-zh="每个账号独立保存登录状态、设置和会话，也各有自己的额度。新会话遵循 CLIProxyAPI 的路由策略。默认轮询会把请求依次分给同一优先级的可用账号，各账号实际消耗的 token 数可能不同。">Each account has its own sign-in, settings, conversations, and usage limits. New chats follow CLIProxyAPI’s routing strategy. By default, round-robin spreads requests across eligible accounts of the same priority; it does not split token usage equally.</p>
-    <p lang="en">When your chat client sends back a conversation ID, that chat stays on its original account (and uses <code>print</code> mode). A client can continue it on another account by starting a new session with the chat history or a summary. With <code>mode: acp</code>, chats reuse the account's matching session by transcript fingerprint, and CLIProxyAPI's session affinity keeps a chat on one account. This page manages accounts, not chats.</p>
-    <p lang="zh-CN">客户端传回会话 ID 时，会话使用原账号并进入 <code>print</code> 模式。要换账号继续，可以携带聊天记录或摘要新建会话。使用 <code>mode: acp</code> 时，插件根据聊天记录的指纹复用该账号下匹配的会话，CLIProxyAPI 的会话亲和性让同一对话继续使用同一账号。此页面用于管理账号。</p>
+    <p lang="en">When your chat client sends back a conversation ID, that chat stays on its original account. A client can continue it on another account by starting a new session with the chat history or a summary. Without an explicit conversation ID, chats reuse the account's matching session by transcript fingerprint, and CLIProxyAPI's session affinity keeps a chat on one account. This page manages accounts, not chats.</p>
+    <p lang="zh-CN">客户端传回会话 ID 时，会话使用原账号。要换账号继续，可以携带聊天记录或摘要新建会话。客户端省略会话 ID 时，插件根据聊天记录的指纹复用该账号下匹配的会话，CLIProxyAPI 的会话亲和性让同一对话继续使用同一账号。此页面用于管理账号。</p>
   </details>
 </main>
 

@@ -130,6 +130,7 @@ type acpClient struct {
 	models   acpModelSet
 
 	agentVersion    string
+	resumeMethod    string
 	mcp             *mcpBridge
 	skipPermissions bool
 	dead            chan struct{}
@@ -542,14 +543,40 @@ func (s acpSessionInfo) modelSet() acpModelSet {
 }
 
 func (c *acpClient) newSession(ctx context.Context, cwd string) (acpSessionInfo, error) {
+	return c.openSession(ctx, cwd, "")
+}
+
+// No output sink is registered during session/load, so replayed history is never streamed as a new reply.
+func (c *acpClient) openSession(ctx context.Context, cwd, id string) (acpSessionInfo, error) {
 	var info acpSessionInfo
+	method := "session/new"
+	params := map[string]any{"cwd": cwd, "mcpServers": []any{}}
+	if id != "" {
+		method = c.resumeMethod
+		if method == "" {
+			return info, NewError(CodeRequestScoped, "This agy version cannot restore a saved ACP session. Omit the conversation ID and resend the history.", http.StatusConflict)
+		}
+		params["sessionId"] = id
+	}
 	sctx, cancel := context.WithTimeout(ctx, acpSessionTimeout)
 	defer cancel()
-	raw, err := c.call(sctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}})
+	raw, err := c.call(sctx, method, params)
 	if err != nil {
+		if id != "" && sessionGone(err) {
+			return info, NewError(CodeRequestScoped, "agy could not find this session. Omit the conversation ID and resend the history.", http.StatusConflict)
+		}
 		return info, err
 	}
-	if err := json.Unmarshal(raw, &info); err != nil || info.SessionID == "" {
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return info, err
+	}
+	if id != "" {
+		if info.SessionID != "" && info.SessionID != id {
+			return info, NewError("invalid_upstream_response", "agy restored a different session ID", http.StatusBadGateway)
+		}
+		info.SessionID = id // load and resume identify the session in the request
+	}
+	if info.SessionID == "" {
 		return info, NewError("invalid_upstream_response", "agy acp returned no session ID", http.StatusBadGateway)
 	}
 	if set := info.modelSet(); len(set.Bases)+len(set.Variants) > 0 {
@@ -633,15 +660,13 @@ func acpUsageToAgy(raw json.RawMessage) agyUsage {
 	}
 }
 
-var errACPClientGone = errors.New("client stream closed")
-
 // runACP executes one prompt on the resident agy for cfg's account. onDelta, when set, receives
 // assistant text as it streams; returning an error from it cancels the ACP turn.
 func runACP(parentCtx context.Context, cfg Config, opts agyOptions, plan *acpPlan, onDelta func(string) error, onPromptStart func(), canRetry func() bool) (agyResult, *acpConv, error) {
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(parentCtx, commandTimeout(cfg))
+	ctx, cancel := context.WithTimeout(parentCtx, requestTimeout(cfg))
 	defer cancel()
 
 	emitted := false
@@ -663,9 +688,11 @@ func runACP(parentCtx context.Context, cfg Config, opts agyOptions, plan *acpPla
 		}
 	}
 	result, conv, err, retryable := runACPOnce(ctx, cfg, opts, blocks, wrapped, onPromptStart, reuse)
-	// A reused session that is gone (agy restarted, session evicted) is replayed in full, as is a
-	// fresh session whose resident died; both only before any chunk reached the client.
-	if err != nil && !emitted && (canRetry == nil || canRetry()) && ctx.Err() == nil && (retryable || (reuse != nil && sessionGone(err))) {
+	// Explicit IDs may recover a missing live session, but a transport failure after the prompt
+	// was sent has unknown delivery. Replaying that turn on the same ID could duplicate it.
+	missing := err != nil && reuse != nil && sessionGone(err)
+	safeRetry := missing || (retryable && opts.ConversationID == "")
+	if err != nil && safeRetry && !emitted && (canRetry == nil || canRetry()) && ctx.Err() == nil {
 		full, fullErr := plan.ensureFull()
 		if fullErr != nil {
 			return agyResult{}, nil, fullErr
@@ -685,12 +712,19 @@ func sessionGone(err error) bool {
 func runACPOnce(ctx context.Context, cfg Config, opts agyOptions, blocks []acpPromptBlock, onDelta func(string) error, onPromptStart func(), reuse *acpConv) (agyResult, *acpConv, error, bool) {
 	var c *acpClient
 	var sessionID string
+	var info acpSessionInfo
 	if reuse != nil {
-		c, sessionID = reuse.client, reuse.sessionID
+		c, sessionID, info = reuse.client, reuse.sessionID, reuse.info
 		c.busy.Add(1)
 		defer c.busy.Add(-1)
 		if !c.alive() {
 			return agyResult{}, nil, errors.New("resident agy of the reused session exited"), true
+		}
+		if opts.ConversationID != "" {
+			if err := setACPModel(ctx, c, reuse.info, opts); err != nil {
+				c.closeSession(sessionID)
+				return agyResult{}, nil, err, false
+			}
 		}
 	} else {
 		var err error
@@ -699,7 +733,7 @@ func runACPOnce(ctx context.Context, cfg Config, opts agyOptions, blocks []acpPr
 		}
 		c.busy.Add(1)
 		defer c.busy.Add(-1)
-		info, err := c.newSession(ctx, resolveSessionWorkdir(cfg.Workdir))
+		info, err = c.openSession(ctx, resolveSessionWorkdir(cfg.Workdir), opts.ConversationID)
 		if err != nil {
 			return agyResult{}, nil, c.wrapErr(err), !c.alive()
 		}
@@ -725,7 +759,7 @@ func runACPOnce(ctx context.Context, cfg Config, opts agyOptions, blocks []acpPr
 		return result, nil, err, retryable
 	}
 	c.unregister(sessionID)
-	return result, &acpConv{client: c, sessionID: sessionID}, nil, false
+	return result, &acpConv{client: c, sessionID: sessionID, info: info}, nil, false
 }
 
 func setACPModel(ctx context.Context, c *acpClient, info acpSessionInfo, opts agyOptions) error {
@@ -780,11 +814,11 @@ func runACPTurn(ctx context.Context, c *acpClient, sessionID string, sink *acpSi
 			if err := handle(sink.drain()); err != nil {
 				cancelTurn()
 				waitPrompt(done)
-				return agyResult{}, errACPClientGone, false
+				return agyResult{}, err, false
 			}
 		case out := <-done:
 			if err := handle(sink.drain()); err != nil {
-				return agyResult{}, errACPClientGone, false
+				return agyResult{}, err, false
 			}
 			if out.err != nil {
 				if ctx.Err() != nil {

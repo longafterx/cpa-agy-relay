@@ -4,7 +4,9 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
-- Established AgyRelay as the independent `cpa-agy-relay` CPA plugin with the `agy-relay/` model prefix, ACP by default, segmented long prompts and an optional embedded MCP client-tool relay.
+- Established AgyRelay as the independent `cpa-agy-relay` CPA plugin with the `agy-relay/` model prefix, ACP inference, segmented long prompts and an optional embedded MCP client-tool relay.
+- Removed the print execution backend and the `mode` setting. Use `request_timeout` for ACP requests and `split` or `error` for `max_prompt_action`.
+- Quota tracking uses `agy usage --json` on agy 1.5.22 and later. Versions 1.1.11 through 1.5.21 use the built-in `-p /usage` quota command. Chat requests always use ACP.
 
 The following entries are inherited from [CLIProxy Antigravity](https://github.com/adeebahmad01/cliproxy-antigravity).
 

@@ -293,10 +293,22 @@ func startACP(cfg Config, key string, bridge *mcpBridge) (*acpClient, error) {
 		return nil, c.wrapErr(err)
 	}
 	var handshake struct {
-		AgentInfo struct{ Version string } `json:"agentInfo"`
+		AgentInfo    struct{ Version string } `json:"agentInfo"`
+		Capabilities struct {
+			Load     bool `json:"loadSession"`
+			Sessions struct {
+				Resume *struct{} `json:"resume"`
+			} `json:"sessionCapabilities"`
+		} `json:"agentCapabilities"`
 	}
 	if json.Unmarshal(hello, &handshake) == nil {
 		c.agentVersion = handshake.AgentInfo.Version
+		switch {
+		case handshake.Capabilities.Sessions.Resume != nil:
+			c.resumeMethod = "session/resume"
+		case handshake.Capabilities.Load:
+			c.resumeMethod = "session/load"
+		}
 	}
 	return c, nil
 }

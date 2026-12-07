@@ -239,21 +239,12 @@ func TestFindLoginURLPrefersHyperlinkTarget(t *testing.T) {
 }
 
 func TestRelayRegistration(t *testing.T) {
-	cfg, err := agy.ParseConfig(nil)
-	if err != nil || cfg.Mode != agy.ModeACP {
-		t.Fatalf("relay default mode = %q, err = %v", cfg.Mode, err)
-	}
-	override, err := agy.ParseConfig([]byte("mode: print"))
-	if err != nil || override.Mode != agy.ModePrint {
-		t.Fatalf("explicit print override = %q, err = %v", override.Mode, err)
-	}
-	found := false
 	for _, field := range pluginRegistration().Metadata.ConfigFields {
 		if field.Name == "mode" {
-			found = field.Default == agy.ModeACP
+			t.Fatalf("obsolete configuration field %s", field.Name)
 		}
 	}
-	if !found || accountsManagementPath != "/agy-relay/accounts" || limitsManagementPath != "/agy-relay/limits" {
+	if accountsManagementPath != "/agy-relay/accounts" || limitsManagementPath != "/agy-relay/limits" {
 		t.Fatal("wrong relay management registration")
 	}
 	html := string(accountsPageResponse().Body)
@@ -265,7 +256,7 @@ func TestRelayRegistration(t *testing.T) {
 	if err := os.WriteFile(legacy, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ensureAuthFile([]byte("auth-dir: "+dir), cfg)
+	ensureAuthFile([]byte("auth-dir: "+dir), agy.DefaultConfig())
 	files, err := os.ReadDir(dir)
 	b, readErr := os.ReadFile(legacy)
 	if err != nil || readErr != nil || len(files) != 1 || len(b) != 0 {

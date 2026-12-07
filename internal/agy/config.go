@@ -16,7 +16,7 @@ import (
 type Config struct {
 	BinaryPath                 string
 	Workdir                    string
-	PrintTimeout               string
+	RequestTimeout             string
 	DangerouslySkipPermissions bool
 	Sandbox                    bool
 	DefaultReasoningEffort     string
@@ -24,13 +24,10 @@ type Config struct {
 	LimitsRefreshInterval      string
 	EnforceLimits              bool
 	AccountsDir                string
-	// MaxPromptBytes, when > 0, applies MaxPromptAction ("stage" or "error") to
-	// requests larger than this many bytes. Defaults to 150000 (below agy's ~190-198 KB
-	// inline prompt truncation cliff); set to 0 to disable.
+	// A positive limit enables ACP text segmentation. In error mode it also caps the accepted text size.
 	MaxPromptBytes          int
 	MaxPromptAction         string
 	StreamKeepaliveInterval string
-	Mode                    string
 	ACPToolTransport        string
 	ConvDebugFile           string
 	// AccountHome is the HOME given to agy for the account selected by CLIProxyAPI.
@@ -41,21 +38,18 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		BinaryPath:              "agy",
-		PrintTimeout:            "30m",
+		RequestTimeout:          "30m",
 		LimitsTracking:          true,
 		LimitsRefreshInterval:   "1m",
 		MaxPromptBytes:          defaultMaxPromptBytes,
-		MaxPromptAction:         PromptActionStage,
+		MaxPromptAction:         PromptActionSplit,
 		StreamKeepaliveInterval: defaultStreamKeepalive,
-		Mode:                    ModeACP,
 		ACPToolTransport:        "prompt",
 	}
 }
 
 const (
-	ModeACP                = "acp"
-	ModePrint              = "print"
-	PromptActionStage      = "stage"
+	PromptActionSplit      = "split"
 	PromptActionError      = "error"
 	defaultMaxPromptBytes  = 150000
 	defaultStreamKeepalive = "15s"
@@ -64,7 +58,7 @@ const (
 
 // acpSettingsChanged reports a change that running resident agy processes cannot pick up.
 func acpSettingsChanged(a, b Config) bool {
-	return a.ACPToolTransport != b.ACPToolTransport || a.Mode != b.Mode || a.BinaryPath != b.BinaryPath || a.Workdir != b.Workdir ||
+	return a.ACPToolTransport != b.ACPToolTransport || a.BinaryPath != b.BinaryPath || a.Workdir != b.Workdir ||
 		a.Sandbox != b.Sandbox || a.DangerouslySkipPermissions != b.DangerouslySkipPermissions
 }
 
@@ -346,14 +340,11 @@ func ParseConfig(raw []byte) (Config, error) {
 				return Config{}, fmt.Errorf("line %d: %w", lineNo+1, err)
 			}
 			cfg.Workdir = cleaned
-		case "print_timeout":
-			if value == "" {
-				continue
+		case "request_timeout":
+			if d, err := time.ParseDuration(value); err != nil || d <= 0 {
+				return Config{}, fmt.Errorf("line %d: request_timeout must be a positive duration, got %q", lineNo+1, value)
 			}
-			if _, err := time.ParseDuration(value); err != nil {
-				return Config{}, fmt.Errorf("line %d: invalid print_timeout %q: %w", lineNo+1, value, err)
-			}
-			cfg.PrintTimeout = value
+			cfg.RequestTimeout = value
 		case "dangerously_skip_permissions":
 			parsed, err := strconv.ParseBool(value)
 			if err != nil {
@@ -398,8 +389,8 @@ func ParseConfig(raw []byte) (Config, error) {
 			cfg.MaxPromptBytes = parsed
 		case "max_prompt_action":
 			action := strings.ToLower(value)
-			if action != PromptActionStage && action != PromptActionError {
-				return Config{}, fmt.Errorf("line %d: max_prompt_action must be stage or error", lineNo+1)
+			if action != PromptActionSplit && action != PromptActionError {
+				return Config{}, fmt.Errorf("line %d: max_prompt_action must be split or error", lineNo+1)
 			}
 			cfg.MaxPromptAction = action
 		case "stream_keepalive_interval":
@@ -414,12 +405,6 @@ func ParseConfig(raw []byte) (Config, error) {
 			} else {
 				cfg.StreamKeepaliveInterval = value
 			}
-		case "mode":
-			mode := strings.ToLower(value)
-			if mode != ModeACP && mode != ModePrint {
-				return Config{}, fmt.Errorf("line %d: mode must be acp or print", lineNo+1)
-			}
-			cfg.Mode = mode
 		case "acp_tool_transport":
 			if value != "prompt" && value != "mcp" {
 				return Config{}, fmt.Errorf("line %d: acp_tool_transport must be prompt or mcp", lineNo+1)

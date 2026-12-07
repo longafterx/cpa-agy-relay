@@ -181,7 +181,7 @@ func acpImageBlock(ref string) (acpPromptBlock, error) {
 
 func buildACPBlocks(chatReq chatCompletionRequest, opts agyOptions, cfg Config) ([]acpPromptBlock, []string, error) {
 	var attachments []acpPromptBlock
-	prompt, err := buildChatPromptWithAttachments(chatReq, opts.ConversationID, cfg.Workdir, false, &attachments)
+	prompt, err := buildChatPromptWithAttachments(chatReq, opts.ConversationID, cfg.Workdir, &attachments)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -202,7 +202,7 @@ func executeNonStreamACP(req Request, cfg Config, opts agyOptions) (agyResult, e
 	if err != nil {
 		return agyResult{}, err
 	}
-	defer plan.releaseMedia()
+	defer plan.release()
 
 	result, conv, err := runACP(context.Background(), cfg, opts, plan, nil, nil, nil)
 	if err != nil {
@@ -235,6 +235,7 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 			out.closeError(emptyResponseError())
 			return
 		}
+		out.setConversationID(signedSessionID(cfg, req, result.ConversationID))
 		if err := finishACPStream(out, result.nativeCalls, req, result.Usage); err != nil {
 			for _, call := range result.nativeCalls {
 				mcpTurns.cancelCall(call.ID, mcpScope(req, cfg, opts))
@@ -248,7 +249,7 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 		req.output.Close(streamID, err)
 		return
 	}
-	defer plan.releaseMedia()
+	defer plan.release()
 
 	out := newChatStream(req, "")
 	defer out.stopKeepalive()
@@ -295,14 +296,12 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 		out.closeError(kErr)
 		return
 	}
-	if err == errACPClientGone {
-		return
-	}
 	if err != nil {
 		out.closeError(err)
 		return
 	}
 
+	out.setConversationID(signedSessionID(cfg, req, result.ConversationID))
 	fullResponse := nonEmpty(result.Response, streamed.String())
 	declared := toolcall.DeclaredNames(req.Payload)
 	toolCalls, isToolCall := toolcall.Parse(fullResponse, declared, opts.HasTools)

@@ -1,19 +1,15 @@
 package agy
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os/exec"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/longafterx/cpa-agy-relay/internal/process"
 	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
@@ -26,39 +22,16 @@ type agyUsage struct {
 }
 
 type agyResult struct {
-	nativeMCP       bool
-	nativeCalls     []toolcall.Call
-	ConversationID  string   `json:"conversation_id"`
-	Status          string   `json:"status"`
-	Response        string   `json:"response"`
-	Error           string   `json:"error"`
-	DurationSeconds float64  `json:"duration_seconds"`
-	NumTurns        int      `json:"num_turns"`
-	Usage           agyUsage `json:"usage"`
-}
-
-type agyStreamEvent struct {
-	Event          string `json:"event"`
-	Message        string `json:"message"`
-	ConversationID string `json:"conversation_id,omitempty"`
-	StepUpdate     struct {
-		StepIndex int    `json:"step_index"`
-		StepType  string `json:"step_type"`
-		State     string `json:"state"`
-		TextDelta string `json:"text_delta"`
-	} `json:"step_update"`
-	Result *agyResult `json:"result"`
-
-	// Some older builds can emit a terminal result without an event wrapper.
-	Status   string   `json:"status"`
-	Response string   `json:"response"`
-	Error    string   `json:"error"`
-	Usage    agyUsage `json:"usage"`
+	nativeMCP      bool
+	nativeCalls    []toolcall.Call
+	ConversationID string   `json:"conversation_id"`
+	Status         string   `json:"status"`
+	Response       string   `json:"response"`
+	Usage          agyUsage `json:"usage"`
 }
 
 type agyOptions struct {
 	NativeModel     string
-	OutputFormat    string
 	ConversationID  string
 	ReasoningEffort string
 	HasTools        bool
@@ -248,16 +221,6 @@ func defaultEffortForModel(model string) string {
 	return ""
 }
 
-func resolveExecutionOptions(req Request, cfg Config) agyOptions {
-	return resolveExecutionOptionsWithDiscovery(req, cfg, true)
-}
-
-func resolveExecutionOptionsWithDiscovery(req Request, cfg Config, discover bool) agyOptions {
-	opts, requestedModel := parseExecutionOptions(req, cfg)
-	opts.NativeModel = resolveNativeModelWithDiscovery(requestedModel, cfg, discover)
-	return opts
-}
-
 func parseExecutionOptions(req Request, cfg Config) (agyOptions, string) {
 	var chatReq chatCompletionRequest
 	_ = json.Unmarshal(req.Payload, &chatReq)
@@ -355,135 +318,12 @@ func normalizeEffort(s string) string {
 	}
 }
 
-func agyArgs(cfg Config, opts agyOptions) []string {
-	outputFormat := opts.OutputFormat
-	if outputFormat == "" {
-		outputFormat = "json"
-	}
-	// Client prompts are untrusted text: never let a leading "/" expand into an agy
-	// slash command or skill (e.g. "/usage", plugin commands).
-	args := []string{"--output-format", outputFormat, "--print-timeout", cfg.PrintTimeout, "--disable-slash-commands"}
-	if cfg.DangerouslySkipPermissions {
-		args = append(args, "--dangerously-skip-permissions")
-	}
-	if cfg.Sandbox {
-		args = append(args, "--sandbox")
-	}
-	model := strings.TrimSpace(opts.NativeModel)
-	effort := strings.TrimSpace(opts.ReasoningEffort)
-
-	// Guard against conflicting model and effort flags (e.g. --model gemini-3.8-flash-high --effort low).
-	// If the model name already specifies an effort suffix and effort differs, strip the suffix
-	// so the base model is used with the desired effort flag.
-	modelEffort := extractEffortSuffix(model)
-	if modelEffort != "" && effort != "" && modelEffort != effort {
-		model = stripEffortSuffix(model)
-	}
-
-	if model != "" {
-		args = append(args, "--model", model)
-	}
-	if strings.TrimSpace(opts.ConversationID) != "" {
-		args = append(args, "--conversation", strings.TrimSpace(opts.ConversationID))
-	}
-	if effort != "" && supportsEffort(model) {
-		args = append(args, "--effort", effort)
-	}
-	return args
-}
-
-func commandTimeout(cfg Config) time.Duration {
-	d, err := time.ParseDuration(cfg.PrintTimeout)
+func requestTimeout(cfg Config) time.Duration {
+	d, err := time.ParseDuration(cfg.RequestTimeout)
 	if err != nil || d <= 0 {
 		d = 30 * time.Minute
 	}
-	return d + 30*time.Second
-}
-
-func newAgyCommand(ctx context.Context, cfg Config, opts agyOptions, prompt string) (*exec.Cmd, error) {
-	if err := ValidateBinaryPath(cfg.BinaryPath); err != nil {
-		return nil, NewError("invalid_binary", err.Error(), http.StatusBadRequest)
-	}
-	binPath := ResolveBinaryPath(cfg.BinaryPath)
-	cmd := exec.CommandContext(ctx, binPath, agyArgs(cfg, opts)...)
-	if cfg.Workdir != "" {
-		cmd.Dir = cfg.Workdir
-	}
-	applyAccountEnv(cmd, cfg)
-	process.ConfigureGroup(cmd)
-	cmd.Stdin = strings.NewReader(prompt)
-	return cmd, nil
-}
-
-func runAgyJSON(cfg Config, opts agyOptions, prompt string) (agyResult, string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout(cfg))
-	defer cancel()
-
-	opts.OutputFormat = "json"
-	cmd, err := newAgyCommand(ctx, cfg, opts, prompt)
-	if err != nil {
-		return agyResult{}, "", err
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Start(); err != nil {
-		return agyResult{}, stderr.String(), classifyAgyError(err, stderr.String())
-	}
-	process.Children.Add(cmd)
-	errWait := cmd.Wait()
-	process.Children.Remove(cmd)
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return agyResult{}, stderr.String(), classifyAgyError(ctx.Err(), stderr.String())
-	}
-
-	result, errParse := parseAgyJSONOutput(stdout.Bytes())
-	if errParse != nil {
-		if errWait != nil {
-			return agyResult{}, stderr.String(), classifyAgyError(errWait, stderr.String())
-		}
-		return agyResult{}, stderr.String(), NewError("invalid_upstream_response", "agy returned invalid JSON: "+errParse.Error(), http.StatusBadGateway)
-	}
-
-	if !strings.EqualFold(result.Status, "SUCCESS") {
-		msg := strings.TrimSpace(result.Error)
-		if msg == "" {
-			msg = strings.TrimSpace(stderr.String())
-		}
-		if msg == "" {
-			msg = "Antigravity CLI ended with status " + result.Status
-		}
-		return result, stderr.String(), classifyAgyError(errors.New(msg), stderr.String())
-	}
-	if errWait != nil {
-		return result, stderr.String(), classifyAgyError(errWait, stderr.String())
-	}
-	return result, stderr.String(), nil
-}
-
-func parseAgyJSONOutput(raw []byte) (agyResult, error) {
-	trimmed := bytes.TrimSpace(raw)
-	var result agyResult
-	if len(trimmed) == 0 {
-		return result, fmt.Errorf("empty stdout")
-	}
-	if json.Unmarshal(trimmed, &result) == nil && result.Status != "" {
-		return result, nil
-	}
-
-	lines := bytes.Split(trimmed, []byte("\n"))
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := bytes.TrimSpace(lines[i])
-		if len(line) == 0 {
-			continue
-		}
-		result = agyResult{}
-		if err := json.Unmarshal(line, &result); err == nil && result.Status != "" {
-			return result, nil
-		}
-	}
-	return agyResult{}, fmt.Errorf("no terminal result object found")
+	return d
 }
 
 // agyStructuredError is the machine-readable "AGY_ERROR: {...}" line agy writes to stderr.
@@ -492,7 +332,6 @@ type agyStructuredError struct {
 	Status     string `json:"status"`
 	ErrorCode  int    `json:"error_code"`
 	Retryable  bool   `json:"retryable"`
-	Reason     string `json:"reason"`
 }
 
 const agyErrorPrefix = "AGY_ERROR:"
@@ -554,8 +393,8 @@ func classifyAgyError(err error, stderr string) error {
 			return NewError("agy_authentication_error", nonEmpty(msg, "Antigravity CLI is not authenticated"), http.StatusUnauthorized)
 		case structured.Status == "PERMISSION_DENIED" || structured.ErrorCode == http.StatusForbidden:
 			return NewError("agy_permission_denied", nonEmpty(msg, "Antigravity denied the request"), http.StatusForbidden)
-		case structured.Status == "DEADLINE_EXCEEDED" || structured.Reason == "print_timeout":
-			return &Error{Code: "agy_timeout", Message: nonEmpty(msg, "Antigravity CLI print timeout reached"), HTTPStatus: http.StatusGatewayTimeout, Retryable: structured.Retryable}
+		case structured.Status == "DEADLINE_EXCEEDED":
+			return &Error{Code: "agy_timeout", Message: nonEmpty(msg, "Antigravity CLI timeout reached"), HTTPStatus: http.StatusGatewayTimeout, Retryable: structured.Retryable}
 		case structured.ErrorCode >= 500 && structured.ErrorCode <= 599:
 			return &Error{Code: "agy_upstream_error", Message: nonEmpty(msg, "Antigravity upstream error"), HTTPStatus: http.StatusBadGateway, Retryable: structured.Retryable}
 		}
@@ -588,226 +427,4 @@ func nonEmpty(value, fallback string) string {
 		return strings.TrimSpace(value)
 	}
 	return fallback
-}
-
-func executePrintStream(req Request, run agyExecution) {
-	streamID := req.StreamID
-	cfg, opts := run.cfg, run.opts
-
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout(cfg))
-	defer cancel()
-	cmd, err := newAgyCommand(ctx, cfg, opts, run.prompt)
-	if err != nil {
-		req.output.Close(streamID, err)
-		return
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		req.output.Close(streamID, err)
-		return
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		req.output.Close(streamID, classifyAgyError(err, stderr.String()))
-		return
-	}
-	process.Children.Add(cmd)
-	defer process.Children.Remove(cmd)
-
-	model := displayModel(req.Model)
-	_ = model
-	session := run.session
-	out := newChatStream(req, session.clientID())
-	defer out.stopKeepalive()
-	updateConversationID := func(nativeID string) {
-		if nativeID = strings.TrimSpace(nativeID); nativeID != "" && nativeID != session.NativeID {
-			session.NativeID = nativeID
-			out.setConversationID(session.clientID())
-		}
-	}
-
-	emit := out.emit
-	finishStream := out.finish
-	keepaliveInterval := streamKeepaliveInterval(cfg)
-
-	scanner := bufio.NewScanner(stdout)
-	// One NDJSON event carries a whole assistant turn, and a turn holding several
-	// large tool calls easily exceeds the 64KB default. 32MB keeps those events
-	// intact; bufio.Scanner drops lines beyond the limit instead of erroring.
-	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
-	var terminal *agyResult
-	var streamError string
-	var streamedText strings.Builder
-	emittedLen := 0
-	isToolCallStream := false
-	// With client tools, hold text back until it is clear the reply is not a tool-call block.
-	toolDecisionPending := opts.HasTools
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var event agyStreamEvent
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
-			continue
-		}
-
-		switch event.Event {
-		case "init":
-			updateConversationID(event.ConversationID)
-			out.startKeepalive(keepaliveInterval, func(error) {
-				process.KillTree(cmd)
-				cancel()
-			})
-		case "step_update":
-			if event.StepUpdate.StepType == "agent_response" && event.StepUpdate.TextDelta != "" {
-				streamedText.WriteString(event.StepUpdate.TextDelta)
-
-				if toolDecisionPending {
-					switch toolcall.ClassifyPrefix(streamedText.String()) {
-					case toolcall.PrefixMatch:
-						isToolCallStream = true
-						toolDecisionPending = false
-					case toolcall.PrefixNone:
-						toolDecisionPending = false
-					}
-				}
-				if isToolCallStream || toolDecisionPending {
-					continue
-				}
-
-				pending := streamedText.String()[emittedLen:]
-				emittedLen = streamedText.Len()
-				if err := emit(map[string]any{"content": pending}, nil, nil); err != nil {
-					out.closeError(err)
-					process.KillTree(cmd)
-					_ = cmd.Wait()
-					return
-				}
-			}
-		case "result":
-			if event.Result != nil {
-				copyResult := *event.Result
-				terminal = &copyResult
-				updateConversationID(copyResult.ConversationID)
-			}
-		case "error":
-			streamError = strings.TrimSpace(event.Message)
-			if streamError == "" {
-				streamError = "Antigravity stream failed"
-			}
-		default:
-			if event.Status != "" {
-				terminal = &agyResult{Status: event.Status, Response: event.Response, Error: event.Error, Usage: event.Usage, ConversationID: event.ConversationID}
-				updateConversationID(event.ConversationID)
-			}
-		}
-	}
-
-	out.stopKeepalive()
-	scanErr := scanner.Err()
-	waitErr := cmd.Wait()
-	if kErr := out.keepaliveFailure(); kErr != nil {
-		out.closeError(kErr)
-		return
-	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		out.closeError(classifyAgyError(ctx.Err(), stderr.String()))
-		return
-	}
-	if scanErr != nil {
-		out.closeError(newRetryableError("agy_stream_error", "reading agy stream: "+scanErr.Error(), http.StatusBadGateway))
-		return
-	}
-	if streamError != "" {
-		out.closeError(classifyAgyError(errors.New(streamError), stderr.String()))
-		return
-	}
-	if terminal == nil {
-		if waitErr != nil {
-			out.closeError(classifyAgyError(waitErr, stderr.String()))
-		} else {
-			out.closeError(NewError("invalid_upstream_response", "agy stream ended without a result event", http.StatusBadGateway))
-		}
-		return
-	}
-	if !strings.EqualFold(terminal.Status, "SUCCESS") {
-		msg := nonEmpty(terminal.Error, "Antigravity CLI ended with status "+terminal.Status)
-		out.closeError(classifyAgyError(errors.New(msg), stderr.String()))
-		return
-	}
-	if waitErr != nil {
-		out.closeError(classifyAgyError(waitErr, stderr.String()))
-		return
-	}
-
-	fullResponse := terminal.Response
-	if fullResponse == "" {
-		fullResponse = streamedText.String()
-	}
-
-	toolCalls, isToolCall := toolcall.Parse(fullResponse, toolcall.DeclaredNames(req.Payload), opts.HasTools)
-	if !isToolCall && strings.TrimSpace(fullResponse) == "" {
-		// agy finished without text: it burned the turn on its own built-in tools.
-		// Failing here lets the client walk its fallback chain instead of retrying
-		// an identical empty completion.
-		if run.stagedBytes > 0 {
-			out.closeError(emptyResponseErrorForStaged(run.stagedBytes))
-		} else {
-			out.closeError(emptyResponseError())
-		}
-		return
-	}
-	if opts.HasTools && isToolCall {
-		// Emit tool_calls delta chunk
-		if err := emit(map[string]any{
-			"tool_calls": toolCalls,
-		}, nil, nil); err != nil {
-			out.closeError(err)
-			return
-		}
-
-		// The finish chunk and the usage chunk must stay separate: a usage chunk has empty choices.
-		finishReason := "tool_calls"
-		if err := emit(map[string]any{}, &finishReason, nil); err != nil {
-			out.closeError(err)
-			return
-		}
-		if streamWantsUsage(req) {
-			if err := emit(map[string]any{}, nil, openAIUsage(terminal.Usage)); err != nil {
-				out.closeError(err)
-				return
-			}
-		}
-		finishStream()
-		return
-	}
-
-	// If it was buffered thinking it was a tool call but turned out not to be
-	if streamedText.Len() > emittedLen {
-		if err := emit(map[string]any{"content": streamedText.String()[emittedLen:]}, nil, nil); err != nil {
-			out.closeError(err)
-			return
-		}
-	} else if streamedText.Len() == 0 && terminal.Response != "" {
-		if err := emit(map[string]any{"content": terminal.Response}, nil, nil); err != nil {
-			out.closeError(err)
-			return
-		}
-	}
-
-	finish := "stop"
-	if err := emit(map[string]any{}, &finish, nil); err != nil {
-		out.closeError(err)
-		return
-	}
-	if streamWantsUsage(req) {
-		if err := emit(map[string]any{}, nil, openAIUsage(terminal.Usage)); err != nil {
-			out.closeError(err)
-			return
-		}
-	}
-	finishStream()
 }

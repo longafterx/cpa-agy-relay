@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -134,118 +133,6 @@ func TestStandardBuiltinModelsHaveCleanNames(t *testing.T) {
 	}
 }
 
-func TestAgyArgs(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.DangerouslySkipPermissions = true
-	cfg.Sandbox = true
-	opts := agyOptions{
-		NativeModel:     "gemini-3.8-flash",
-		OutputFormat:    "stream-json",
-		ConversationID:  "test-conv-123",
-		ReasoningEffort: "high",
-	}
-	got := agyArgs(cfg, opts)
-	want := []string{
-		"--output-format", "stream-json",
-		"--print-timeout", "30m",
-		"--disable-slash-commands",
-		"--dangerously-skip-permissions",
-		"--sandbox",
-		"--model", "gemini-3.8-flash",
-		"--conversation", "test-conv-123",
-		"--effort", "high",
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("agyArgs() = %#v, want %#v", got, want)
-	}
-}
-
-func TestAgyArgsResolvesConflict(t *testing.T) {
-	cfg := DefaultConfig()
-	cases := []struct {
-		model  string
-		effort string
-		want   []string
-	}{
-		{
-			model:  "gemini-3.8-flash-high",
-			effort: "low",
-			want: []string{
-				"--output-format", "json",
-				"--print-timeout", "30m",
-				"--disable-slash-commands",
-				"--model", "gemini-3.8-flash",
-				"--effort", "low",
-			},
-		},
-		{
-			model:  "gemini-4-hydrogen-xhigh",
-			effort: "max",
-			want: []string{
-				"--output-format", "json",
-				"--print-timeout", "30m",
-				"--disable-slash-commands",
-				"--model", "gemini-4-hydrogen",
-				"--effort", "max",
-			},
-		},
-		{
-			model:  "gemini-4-hydrogen-max",
-			effort: "xhigh",
-			want: []string{
-				"--output-format", "json",
-				"--print-timeout", "30m",
-				"--disable-slash-commands",
-				"--model", "gemini-4-hydrogen",
-				"--effort", "xhigh",
-			},
-		},
-	}
-	for _, tc := range cases {
-		got := agyArgs(cfg, agyOptions{
-			NativeModel:     tc.model,
-			ReasoningEffort: tc.effort,
-		})
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Fatalf("agyArgs(%q, %q) = %#v, want %#v", tc.model, tc.effort, got, tc.want)
-		}
-	}
-}
-
-func TestAgyArgsClaudeOmitsEffort(t *testing.T) {
-	cfg := DefaultConfig()
-	opts := agyOptions{
-		NativeModel:     "claude-sonnet-4-6",
-		ReasoningEffort: "high",
-	}
-	got := agyArgs(cfg, opts)
-	want := []string{
-		"--output-format", "json",
-		"--print-timeout", "30m",
-		"--disable-slash-commands",
-		"--model", "claude-sonnet-4-6",
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("agyArgs() = %#v, want %#v", got, want)
-	}
-}
-
-func TestAgyArgsOrchestratorOmitsEffort(t *testing.T) {
-	cfg := DefaultConfig()
-	for _, model := range []string{"gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"} {
-		got := agyArgs(cfg, agyOptions{NativeModel: model, ReasoningEffort: "high"})
-		want := []string{
-			"--output-format", "json",
-			"--print-timeout", "30m",
-			"--disable-slash-commands",
-			"--model", model,
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("agyArgs(%q) = %#v, want %#v", model, got, want)
-		}
-	}
-}
-
 func TestDefaultEffortSkipsOrchestrator(t *testing.T) {
 	if supportsEffort("agy-relay/gemini-pro-orchestrator") {
 		t.Fatal("supportsEffort(agy-relay/gemini-pro-orchestrator) = true, want false")
@@ -253,6 +140,12 @@ func TestDefaultEffortSkipsOrchestrator(t *testing.T) {
 	if !supportsEffort("agy-relay/gemini-4-neon") {
 		t.Fatal("supportsEffort(agy-relay/gemini-4-neon) = false, want true")
 	}
+}
+
+func resolveExecutionOptions(req Request, cfg Config) agyOptions {
+	opts, model := parseExecutionOptions(req, cfg)
+	opts.NativeModel = resolveNativeModel(model, cfg)
+	return opts
 }
 
 func TestResolveExecutionOptions(t *testing.T) {
@@ -550,16 +443,6 @@ func TestClassifyAgyErrorUnsupportedEffortIsRequestScoped(t *testing.T) {
 		if pe.Code != CodeRequestScoped || pe.HTTPStatus != http.StatusBadRequest {
 			t.Fatalf("classifyAgyError(%q) = %s/%d, want %s/400", msg, pe.Code, pe.HTTPStatus, CodeRequestScoped)
 		}
-	}
-}
-
-func TestParseAgyJSONOutputUsesTerminalLine(t *testing.T) {
-	got, err := parseAgyJSONOutput([]byte("diagnostic\n{\"status\":\"SUCCESS\",\"response\":\"ok\"}\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Status != "SUCCESS" || got.Response != "ok" {
-		t.Fatalf("unexpected result: %#v", got)
 	}
 }
 

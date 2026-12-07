@@ -428,8 +428,8 @@ func pluginConfigFields() []configField {
 			Description: "Leave empty to run agy in CPA's working directory.",
 		},
 		{
-			Name: "print_timeout", Type: "string", Default: defaults.PrintTimeout,
-			Description: "Time limit for agy print requests. Use a Go duration such as 5m.",
+			Name: "request_timeout", Type: "string", Default: defaults.RequestTimeout,
+			Description: "Time budget for an ACP turn or MCP tool chain. Use a positive duration such as 5m.",
 		},
 		{
 			Name: "dangerously_skip_permissions", Type: "boolean", Default: defaults.DangerouslySkipPermissions,
@@ -447,7 +447,7 @@ func pluginConfigFields() []configField {
 		},
 		{
 			Name: "limits_tracking", Type: "boolean", Default: defaults.LimitsTracking,
-			Description: "Track Antigravity usage limits with agy /usage.",
+			Description: "Track account quota with the installed CLI (agy 1.1.11 or later). Quota lookups use no model tokens.",
 		},
 		{
 			Name: "limits_refresh_interval", Type: "string", Default: defaults.LimitsRefreshInterval,
@@ -464,21 +464,15 @@ func pluginConfigFields() []configField {
 		},
 		{
 			Name: "max_prompt_action", Type: "enum", Default: defaults.MaxPromptAction,
-			EnumValues: []string{agy.PromptActionStage, agy.PromptActionError},
-			Description: "For prompts over max_prompt_bytes, stage uses a private file in print mode, " +
-				"and error returns HTTP 413 in either mode. With a nonzero limit and agy 1.5.17 or later, " +
-				"ACP splits accepted text over 112 KiB within the same session.",
+			EnumValues: []string{agy.PromptActionSplit, agy.PromptActionError},
+			Description: "With a nonzero limit, split accepts long prompts. " +
+				"error rejects prompts over max_prompt_bytes with HTTP 413. " +
+				"Accepted text over 112 KiB is split within the same ACP session on agy 1.5.17 or later.",
 		},
 		{
 			Name: "stream_keepalive_interval", Type: "string", Default: defaults.StreamKeepaliveInterval,
 			Description: "Send empty stream updates at this interval after agy starts a turn to keep proxies connected. " +
 				"Use 15s or longer, or 0s to disable.",
-		},
-		{
-			Name: "mode", Type: "enum", Default: defaults.Mode,
-			EnumValues: []string{agy.ModeACP, agy.ModePrint},
-			Description: "acp reuses an agy process and matching sessions. print starts a process per request. " +
-				"Requests with an explicit conversation_id use print.",
 		},
 		{
 			Name: "acp_tool_transport", Type: "enum", Default: defaults.ACPToolTransport,

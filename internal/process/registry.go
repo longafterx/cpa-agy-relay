@@ -45,5 +45,5 @@ func (r *Registry) KillAll() {
 	}
 }
 
-// Children tracks the plugin's print, discovery, usage and login subprocesses for shutdown.
+// Children tracks the plugin's discovery, usage and login subprocesses for shutdown.
 var Children Registry

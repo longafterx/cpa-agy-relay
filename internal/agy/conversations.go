@@ -15,12 +15,8 @@ import (
 )
 
 const (
-	conversationPrefix = "agy.v1."
-	ConversationHeader = "X-AGY-Conversation-ID"
-	// promptBytesHeader carries the built prompt byte size on mode: print routes.
-	promptBytesHeader = "X-AGY-Prompt-Bytes"
-	// promptStagedHeader carries the staged prompt size on translated routes.
-	promptStagedHeader   = "X-AGY-Prompt-Staged"
+	conversationPrefix   = "agy.v1."
+	ConversationHeader   = "X-AGY-Conversation-ID"
 	handoffHeader        = "X-AGY-Continue-On-Another-Account"
 	SessionHomeAttribute = "agy_session_home"
 )
@@ -29,6 +25,10 @@ type conversationRef struct {
 	NativeID string `json:"id"`
 	Home     string `json:"home"`
 	Managed  bool   `json:"managed,omitempty"`
+}
+
+func signedSessionID(cfg Config, req Request, id string) string {
+	return conversationRef{NativeID: id, Home: SessionHome(cfg.AccountHome), Managed: req.AuthID != ""}.clientID()
 }
 
 // Use the actual session storage home rather than a filename, which may change or

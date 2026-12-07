@@ -45,7 +45,7 @@ type catalogState struct {
 var modelCatalog = catalogState{entries: map[string]*catalogEntry{}}
 
 func catalogKey(cfg Config) string {
-	return strings.Join([]string{cfg.BinaryPath, cfg.Mode, cfg.AccountHome}, "\x00")
+	return strings.Join([]string{cfg.BinaryPath, "acp", cfg.AccountHome}, "\x00")
 }
 
 // modelCatalogDiskCache is the last discovery that succeeded. `agy models` fails
@@ -344,12 +344,10 @@ func discoverCatalog(cfg Config) ([]Model, map[string]string, bool) {
 	models, nativeByID := builtinCatalog()
 	discoveryComplete := false
 
-	if cfg.Mode == ModeACP {
-		if discovered, mapping, err := discoverModelsACP(cfg); err == nil {
-			models = append(models, discovered...)
-			mergeDiscoveredNativeMap(nativeByID, mapping)
-			discoveryComplete = true
-		}
+	if discovered, mapping, err := discoverModelsACP(cfg); err == nil {
+		models = append(models, discovered...)
+		mergeDiscoveredNativeMap(nativeByID, mapping)
+		discoveryComplete = true
 	}
 
 	if err := ValidateBinaryPath(cfg.BinaryPath); err == nil && !discoveryComplete {
@@ -636,10 +634,6 @@ func slugifyModelLabel(label string) string {
 }
 
 func resolveNativeModel(model string, cfg Config) string {
-	return resolveNativeModelWithDiscovery(model, cfg, true)
-}
-
-func resolveNativeModelWithDiscovery(model string, cfg Config, discover bool) string {
 	cleanModel := strings.TrimSpace(model)
 	cleanModel = strings.TrimPrefix(cleanModel, "antigravity/")
 	cleanModel = strings.TrimPrefix(cleanModel, ProviderID+"/")
@@ -648,12 +642,7 @@ func resolveNativeModelWithDiscovery(model string, cfg Config, discover bool) st
 		return ""
 	}
 
-	var nativeByID map[string]string
-	if discover {
-		_, nativeByID, _ = loadCatalog(cfg)
-	} else {
-		nativeByID = cachedNativeMapping(cfg)
-	}
+	_, nativeByID, _ := loadCatalog(cfg)
 
 	if native, ok := nativeByID[cleanModel]; ok && native != "" {
 		return native
@@ -662,25 +651,6 @@ func resolveNativeModelWithDiscovery(model string, cfg Config, discover bool) st
 		return native
 	}
 	return cleanModel
-}
-
-func cachedNativeMapping(cfg Config) map[string]string {
-	key := catalogKey(cfg)
-	modelCatalog.Lock()
-	entry := modelCatalog.entries[key]
-	var mapping map[string]string
-	if entry != nil && len(entry.nativeByID) > 0 {
-		mapping = entry.nativeByID
-	}
-	modelCatalog.Unlock()
-	if len(mapping) > 0 {
-		return mapping
-	}
-	if _, diskMapping := readModelCatalogCache(cfg); len(diskMapping) > 0 {
-		return diskMapping
-	}
-	_, builtinMapping := builtinCatalog()
-	return builtinMapping
 }
 
 // ModelsForAccount returns a snapshot of the selected account's catalog.

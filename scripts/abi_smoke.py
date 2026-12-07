@@ -59,53 +59,72 @@ class PluginAPI(ctypes.Structure):
 
 def make_mock_agy(root: pathlib.Path) -> pathlib.Path:
     path = root / "agy"
-    path.write_text(
-        """#!/bin/sh
-if [ "$1" = "models" ]; then
-  printf 'mock-model-high\\tMock Model (High)\\n'
-  printf 'mock-model-xhigh\\tMock Model (XHigh)\\n'
-  exit 0
-fi
-format="text"
-slash=1
-conversation=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --output-format) format="$2"; shift 2 ;;
-    --print-timeout) shift 2 ;;
-    --conversation) conversation="$2"; shift 2 ;;
-    --model|--effort) shift 2 ;;
-    --sandbox|--dangerously-skip-permissions) shift ;;
-    --disable-slash-commands) slash=0; shift ;;
-    -p|--print|--prompt) prompt="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-stdin="$(cat)"
-if [ "$slash" = "1" ] && [ "$stdin" = "/usage" ]; then
-  printf '%s\\n' '{"status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[{"name":"Mock Models","description":"Models within this group: Mock Model","buckets":[{"id":"mock-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.5,"reset_time":"2099-01-01T00:00:00Z"}]}]}}}'
-  exit 0
-fi
-if [ "$format" = "stream-json" ]; then
-  echo '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"mock stream"}}'
-  echo '{"event":"result","result":{"status":"SUCCESS","response":"mock stream"}}'
-  exit 0
-fi
-if [ "$format" = "json" ]; then
-  case "$stdin" in
-    *"next turn"*)
-      if [ "$conversation" != "mock-conversation" ] || [ "$stdin" != "next turn" ]; then
-        printf 'wrong native conversation ID or prompt\\n' >&2
-        exit 1
-      fi
-      ;;
-  esac
-  printf '%s\\n' '{"conversation_id":"mock-conversation","status":"SUCCESS","response":"mock response","usage":{"input_tokens":10,"output_tokens":3,"thinking_tokens":1,"cache_read_tokens":2,"total_tokens":13}}'
-  exit 0
-fi
-printf 'mock response\\n'
-"""
-    )
+    path.write_text(r"""#!/usr/bin/env python3
+import json
+import pathlib
+import sys
+import uuid
+
+def emit(value):
+    print(json.dumps(value), flush=True)
+
+if sys.argv[1:] == ["--version"]:
+    print("1.5.23")
+    sys.exit(0)
+
+if sys.argv[1] != "acp":
+    assert sys.argv[1:] == ["usage", "--json"]
+    bucket = dict(id="mock-weekly", name="Weekly Limit Remaining", window="weekly",
+                  remaining_fraction=0.5, reset_time="2099-01-01T00:00:00Z")
+    group = dict(name="Mock Models", description="Models within this group: Mock Model", buckets=[bucket])
+    emit(dict(status="SUCCESS", response="", command=dict(name="usage", data=dict(groups=[group]))))
+    sys.exit(0)
+
+models = [{"modelId": "mock-model-" + effort.lower(), "name": "Mock Model (" + effort + ")"}
+          for effort in ["High", "XHigh"]]
+live = set()
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    params = request["params"]
+    sid = params.get("sessionId")
+    result = {}
+    if method == "initialize":
+        load_only = (pathlib.Path(__file__).parent / "load-only").exists()
+        capabilities = dict(loadSession=True) if load_only else dict(sessionCapabilities=dict(resume={}))
+        result = dict(protocolVersion=1, agentInfo=dict(version="1.5.23"), agentCapabilities=capabilities)
+    elif method == "session/new":
+        sid = str(uuid.uuid4())
+        live.add(sid)
+        result = dict(sessionId=sid, models=dict(availableModels=models), configOptions=[
+            dict(id="model", category="model", options=[dict(value="mock-model", name="Mock Model")])])
+    elif method in ("session/resume", "session/load"):
+        assert method == ("session/load" if load_only else "session/resume")
+        assert (pathlib.Path(__file__).parent / sid).is_file()
+        if load_only:
+            emit(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=sid, update=dict(
+                sessionUpdate="agent_message_chunk", content=dict(type="text", text="replayed history")))))
+        live.add(sid)
+    elif method == "session/prompt":
+        assert sid in live
+        transcript = params["prompt"][0]["text"]
+        assert transcript != "/usage"
+        previous = pathlib.Path(__file__).parent / sid
+        if "next turn" in transcript:
+            assert previous.exists() and transcript == "next turn"
+        previous.touch()
+        emit(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=sid, update=dict(
+            sessionUpdate="agent_message_chunk", content=dict(type="text", text="mock response")))))
+        result = dict(stopReason="end_turn", usage=dict(inputTokens=8, cachedReadTokens=2,
+                                                       outputTokens=3, thoughtTokens=1))
+    elif method == "session/close":
+        live.discard(sid)
+    elif method == "session/cancel":
+        continue
+    else:
+        assert method == "session/set_model", method
+    emit(dict(jsonrpc="2.0", id=request["id"], result=result))
+""")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
 
@@ -154,7 +173,7 @@ def main() -> int:
             return call_rc, json.loads(data)
 
         mock_agy = make_mock_agy(root)
-        config = f'binary_path: "{mock_agy}"\nmode: print\nprint_timeout: 30m\n'.encode()
+        config = f'binary_path: "{mock_agy}"\nrequest_timeout: 30m\n'.encode()
         rc, registration = call(
             "plugin.register",
             {
@@ -175,7 +194,9 @@ def main() -> int:
         assert result["capabilities"]["executor_model_scope"] == "oauth"
         fields = {f["Name"]: f for f in result["metadata"]["ConfigFields"]}
         assert result["metadata"]["Name"] == "AgyRelay"
-        assert fields["mode"]["Default"] == "acp"
+        assert "mode" not in fields
+        assert fields["max_prompt_action"]["Default"] == "split"
+        assert fields["request_timeout"]["Default"] == "30m"
         assert fields["acp_tool_transport"]["EnumValues"] == ["prompt", "mcp"]
         for name, field in fields.items():
             default = field["Default"]
@@ -254,24 +275,31 @@ def main() -> int:
                 chunks.append(base64.b64decode(event["payload"]))
             if stream_id == "accept":
                 assert not event.get("error") and chunks[-1] == b"data: [DONE]\n\n", (chunks, event)
-                assert any(b'"content":"mock stream"' in chunk for chunk in chunks), chunks
+                assert any(b'"content":"mock response"' in chunk for chunk in chunks), chunks
             else:
                 assert event["error_detail"]["message"] == "closed: stream closed", event
 
+        # Retire the resident and resume with each capability supported by the official CLI.
         chat_request["conversation_id"] = conversation_id
         chat_request["messages"] += [
             {"role": "assistant", "content": "mock response"},
             {"role": "user", "content": "next turn"},
         ]
-        rc, execution = call(
-            "executor.execute",
-            {"Model": "agy-relay/mock-model-high", "Payload": base64.b64encode(json.dumps(chat_request).encode()).decode()},
-        )
-        if rc != 0 or not execution.get("ok"):
-            raise RuntimeError(f"resume failed: {execution}")
-        resumed = json.loads(base64.b64decode(execution["result"]["Payload"]))
-        if resumed.get("conversation_id") != conversation_id:
-            raise RuntimeError(f"resume changed the conversation ID: {resumed}")
+        for load_only in (False, True):
+            if load_only:
+                (root / "load-only").touch()
+            rc, changed = call("plugin.reconfigure", {
+                "schema_version": 6,
+                "config_yaml": base64.b64encode(config if load_only else config + b"sandbox: true\n").decode(),
+            })
+            assert rc == 0 and changed.get("ok"), changed
+            rc, execution = call("executor.execute", {
+                "Model": chat_request["model"], "Payload": base64.b64encode(json.dumps(chat_request).encode()).decode(),
+            })
+            assert rc == 0 and execution.get("ok"), execution
+            resumed = json.loads(base64.b64decode(execution["result"]["Payload"]))
+            assert resumed["conversation_id"] == conversation_id, resumed
+            assert resumed["choices"][0]["message"]["content"] == "mock response", resumed
 
         # A client prompt must never be expanded as an agy slash command.
         slash_request = {"model": "agy-relay/mock-model-high", "messages": [{"role": "user", "content": "/usage"}]}

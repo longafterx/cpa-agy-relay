@@ -2,14 +2,10 @@ package agy
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -68,26 +64,15 @@ func addHandoffContext(req *chatCompletionRequest) error {
 	return NewError(CodeRequestScoped, "Continuing on another account requires earlier chat messages or an agy_replay_summary, not just the latest turn.", http.StatusBadRequest)
 }
 
-// bridgeReadPolicy is the v0.3.2 "no file access" boundary. The staged variant is
-// used only for the single file this plugin created for the current turn.
-const (
-	bridgeReadPolicy       = "You have no filesystem, shell, network, or editor tools for this request: do not read files, run commands, or inspect the environment. Answer from the conversation text alone, and never leave the reply empty.\n\n"
-	bridgeReadPolicyStaged = "You have no shell, editor, or network tools for this request: do not modify files, run commands, or inspect the environment. The caller will name exactly one request file; read only that file and nothing else. Answer from it, and never leave the reply empty.\n\n"
-)
+const bridgeReadPolicy = "You have no filesystem, shell, network, or editor tools for this request: do not read files, run commands, or inspect the environment. Answer from the conversation text alone, and never leave the reply empty.\n\n"
 
 func buildChatPrompt(req chatCompletionRequest, convID, workdir string) (string, error) {
-	return buildChatPromptWithAttachments(req, convID, workdir, false, nil)
-}
-
-// buildChatPromptFor renders the forwarded prompt. When staged is true the
-// preamble permits reading the single request file that the handoff names.
-func buildChatPromptFor(req chatCompletionRequest, convID, workdir string, staged bool) (string, error) {
-	return buildChatPromptWithAttachments(req, convID, workdir, staged, nil)
+	return buildChatPromptWithAttachments(req, convID, workdir, nil)
 }
 
 // buildChatPromptWithAttachments renders the forwarded prompt and, when attachments
 // is non-nil (ACP mode), encodes image/audio/video/file blocks into *attachments.
-func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir string, staged bool, attachments *[]acpPromptBlock) (string, error) {
+func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir string, attachments *[]acpPromptBlock) (string, error) {
 	messages := req.Messages
 	if convID != "" {
 		// When resuming an existing conversation, only include messages after the last
@@ -110,6 +95,9 @@ func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir s
 		if err != nil {
 			return "", NewError(CodeRequestScoped, fmt.Sprintf("message: %v", err), http.StatusBadRequest)
 		}
+		if startsWithSlash(content) {
+			return "--- message role=user ---\n" + content, nil
+		}
 		return content, nil
 	}
 
@@ -119,8 +107,6 @@ func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir s
 		b.WriteString("Follow the system and developer instructions in the conversation below, then answer the latest user request. Return only the assistant response.\n")
 		if req.nativeTools {
 			b.WriteString(mcpInstructions)
-		} else if staged {
-			b.WriteString(bridgeReadPolicyStaged)
 		} else {
 			b.WriteString(bridgeReadPolicy)
 		}
@@ -190,178 +176,6 @@ func writeToolInstruction(b *strings.Builder, tools []json.RawMessage) {
 	b.WriteString("Do not execute local commands for client tools; the client application will run them and return the result.\n\n")
 }
 
-// promptStagingDir returns the staging root. Every turn gets its own directory
-// inside it, so one staged prompt can never be listed, replaced, or deleted via a
-// predictable name.
-func promptStagingDir() string {
-	if stagingDirOverride != "" {
-		return stagingDirOverride
-	}
-	return filepath.Join(os.TempDir(), "cliproxy-prompts")
-}
-
-// stagingDirOverride lets tests isolate the staging root.
-var stagingDirOverride string
-
-// ensurePrivateStagingDir creates the staging root and refuses to use one another
-// local user could control. MkdirAll keeps an existing directory's mode and owner,
-// so a shared /tmp entry created first by someone else would otherwise be accepted.
-func ensurePrivateStagingDir() (string, error) {
-	dir := promptStagingDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return "", err
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("staging path %s is not a directory", dir)
-	}
-	// Privacy is validated per platform: Unix has mode bits and an owner uid, while
-	// Windows reports 0777 for every writable directory and relies on ACLs.
-	if err := validateStagingDirPrivacy(dir, info); err != nil {
-		return "", err
-	}
-	return dir, nil
-}
-
-// writePromptFile stages an oversized prompt in its own private directory and
-// returns the file path. The caller removes the directory when the turn ends.
-func writePromptFile(prompt string) (string, error) {
-	base, err := ensurePrivateStagingDir()
-	if err != nil {
-		return "", err
-	}
-	// Sweep directories left behind by a crashed turn.
-	if entries, readErr := os.ReadDir(base); readErr == nil {
-		for _, entry := range entries {
-			if info, statErr := entry.Info(); statErr == nil && time.Since(info.ModTime()) > time.Hour {
-				_ = os.RemoveAll(filepath.Join(base, entry.Name()))
-			}
-		}
-	}
-	dir, err := os.MkdirTemp(base, "turn-")
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, "prompt.txt")
-	// O_EXCL: never follow or reuse a file someone else placed here.
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		return "", err
-	}
-	if _, err := file.WriteString(prompt); err != nil {
-		_ = file.Close()
-		_ = os.RemoveAll(dir)
-		return "", err
-	}
-	if err := file.Close(); err != nil {
-		_ = os.RemoveAll(dir)
-		return "", err
-	}
-	return path, nil
-}
-
-// removeStagedPrompt deletes the staged turn directory that holds path.
-func removeStagedPrompt(path string) {
-	if strings.TrimSpace(path) == "" {
-		return
-	}
-	dir := filepath.Dir(path)
-	// Only clean up directories this plugin created.
-	if filepath.Dir(dir) == promptStagingDir() && strings.HasPrefix(filepath.Base(dir), "turn-") {
-		_ = os.RemoveAll(dir)
-		return
-	}
-	_ = os.Remove(path)
-}
-
-// fileHandoffPrompt is the short inline prompt sent when the request is staged.
-func fileHandoffPrompt(path string, promptBytes int) string {
-	return fileHandoffPromptFor(path, promptBytes, true)
-}
-
-func fileHandoffPromptFor(path string, promptBytes int, hasTools bool) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "READ THIS FIRST: this turn's complete client request (%d bytes) is stored in the file %s .\n", promptBytes, path)
-	b.WriteString("Read exactly that one file in full before answering: use your file-reading tool with offset/limit and keep reading until you have consumed every line. Do not read any other file.\n")
-	if hasTools {
-		b.WriteString("The file begins with a [SYSTEM INSTRUCTION: CLIENT-SIDE TOOL CALLING] block that defines the client's tools, followed by the conversation transcript and the latest user request.\n")
-		b.WriteString("Follow those instructions exactly: answer the latest user request, and when a client tool call is required reply ONLY with the fenced tool_calls JSON block described there.\n")
-	} else {
-		b.WriteString("The file contains the system/developer instructions, the conversation transcript, and the latest user request.\n")
-		b.WriteString("Follow those instructions and answer the latest user request directly without leaving the reply empty.\n")
-	}
-	b.WriteString("Do not modify files, run local commands, or inspect the machine beyond reading that file.\n")
-	return b.String()
-}
-
-func stageImage(dataURLOrPath string, workdir string) (string, error) {
-	dataURLOrPath = strings.TrimSpace(dataURLOrPath)
-	if dataURLOrPath == "" {
-		return "", fmt.Errorf("empty image URL or path")
-	}
-
-	if strings.HasPrefix(dataURLOrPath, "file://") {
-		return strings.TrimPrefix(dataURLOrPath, "file://"), nil
-	}
-	if filepath.IsAbs(dataURLOrPath) {
-		if _, err := os.Stat(dataURLOrPath); err == nil {
-			return dataURLOrPath, nil
-		}
-	}
-
-	if strings.HasPrefix(dataURLOrPath, "data:image/") {
-		commaIdx := strings.IndexByte(dataURLOrPath, ',')
-		if commaIdx < 0 {
-			return "", fmt.Errorf("invalid data URL: missing comma")
-		}
-		header := dataURLOrPath[:commaIdx]
-		encodedData := dataURLOrPath[commaIdx+1:]
-
-		subtype := "png"
-		if strings.Contains(header, "image/jpeg") || strings.Contains(header, "image/jpg") {
-			subtype = "jpg"
-		} else if strings.Contains(header, "image/webp") {
-			subtype = "webp"
-		} else if strings.Contains(header, "image/gif") {
-			subtype = "gif"
-		}
-
-		rawBytes, err := base64.StdEncoding.DecodeString(encodedData)
-		if err != nil {
-			return "", fmt.Errorf("failed to decode base64 image: %w", err)
-		}
-
-		cacheDir := filepath.Join(os.TempDir(), "cliproxy_images")
-		if workdir != "" {
-			cacheDir = filepath.Join(workdir, ".cliproxy_cache", "images")
-		}
-		if err := os.MkdirAll(cacheDir, 0700); err != nil {
-			return "", fmt.Errorf("failed to create image cache directory: %w", err)
-		}
-
-		hash := sha256.Sum256(rawBytes)
-		filename := fmt.Sprintf("img_%s.%s", hex.EncodeToString(hash[:8]), subtype)
-		targetPath := filepath.Join(cacheDir, filename)
-
-		if _, err := os.Stat(targetPath); os.IsNotExist(err) {
-			if err := os.WriteFile(targetPath, rawBytes, 0600); err != nil {
-				return "", fmt.Errorf("failed to write cached image: %w", err)
-			}
-		}
-		return targetPath, nil
-	}
-
-	return dataURLOrPath, nil
-}
-
-func messageContentText(raw json.RawMessage, workdir string) (string, error) {
-	return messageContent(raw, workdir, nil)
-}
-
 func messageContent(raw json.RawMessage, workdir string, attachments *[]acpPromptBlock) (string, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return "", nil
@@ -410,17 +224,12 @@ func messageContent(raw json.RawMessage, workdir string, attachments *[]acpPromp
 						return "", err
 					}
 					*attachments = append(*attachments, imgBlock)
-					parts = append(parts, "[Attached image]")
-					continue
 				}
-				stagedPath, err := stageImage(imgURL, workdir)
-				if err != nil {
-					return "", fmt.Errorf("staging image: %w", err)
-				}
-				parts = append(parts, fmt.Sprintf("[Attached image: %s (inspect this image file to answer the request)]", stagedPath))
+				parts = append(parts, "[Attached image]")
 			}
 		case "input_audio", "video_url", "input_video", "file", "input_file":
 			if attachments == nil {
+				parts = append(parts, "[Attached media]")
 				continue
 			}
 			requestKeep := map[string]bool{}
@@ -456,21 +265,9 @@ func emptyResponseError() error {
 	)
 }
 
-func emptyResponseErrorForStaged(stagedBytes int) error {
-	return newRetryableError(
-		"empty_assistant_response",
-		fmt.Sprintf("agy returned no assistant text after staging a %d-byte prompt: agy may have blocked reading the staged temp file (requires agy >= 1.5.14 auto mode or dangerously_skip_permissions: true without sandbox blocking temp reads); you can also set max_prompt_action: error or max_prompt_bytes: 0", stagedBytes),
-		http.StatusBadGateway,
-	)
-}
-
 // promptTooLargeError marks a request that exceeded max_prompt_bytes when
 // max_prompt_action is set to error. Non-retryable at the same payload so
 // clients know to compact before retrying.
-func promptTooLargeError(promptBytes, limit int) error {
-	return promptTooLargeErrorWithContext(promptBytes, limit, 0, 0)
-}
-
 func promptTooLargeErrorWithContext(promptBytes, limit, msgCount, toolCount int) error {
 	if msgCount > 0 || toolCount > 0 {
 		return NewError(
@@ -575,21 +372,4 @@ func newCompletionID() string {
 		return "chatcmpl-agy-" + hex.EncodeToString(buf)
 	}
 	return fmt.Sprintf("chatcmpl-agy-%d", time.Now().UnixNano())
-}
-
-// isPathUnder reports whether path is base or below it, comparing cleaned paths.
-func isPathUnder(path, base string) bool {
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return false
-	}
-	absBase, err := filepath.Abs(base)
-	if err != nil {
-		return false
-	}
-	absPath, absBase = filepath.Clean(absPath), filepath.Clean(absBase)
-	if absPath == absBase {
-		return true
-	}
-	return strings.HasPrefix(absPath, absBase+string(filepath.Separator))
 }

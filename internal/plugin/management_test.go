@@ -11,17 +11,25 @@ import (
 )
 
 func TestHandleManagementLimits(t *testing.T) {
-	setupUsage(t)
-	resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy-relay/limits"})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d body=%s", resp.StatusCode, resp.Body)
-	}
-	var report limitsReport
-	if err := json.Unmarshal(resp.Body, &report); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if report.Provider != "agy-relay" || len(report.Groups) != 2 || report.FetchedAt == "" {
-		t.Fatalf("unexpected report: %#v", report)
+	for _, tt := range []struct{ name, legacy string }{
+		{name: "standalone", legacy: "0"},
+		{name: "slash command", legacy: "1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("CPA_TEST_LEGACY_USAGE", tt.legacy)
+			setupUsage(t)
+			resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy-relay/limits"})
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d body=%s", resp.StatusCode, resp.Body)
+			}
+			var report limitsReport
+			if err := json.Unmarshal(resp.Body, &report); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if report.Provider != "agy-relay" || len(report.Groups) != 2 || report.FetchedAt == "" {
+				t.Fatalf("unexpected report: %#v", report)
+			}
+		})
 	}
 
 	if resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy-relay/other"}); resp.StatusCode != http.StatusNotFound {

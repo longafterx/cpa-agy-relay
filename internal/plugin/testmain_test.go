@@ -3,10 +3,10 @@ package plugin
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,11 +62,17 @@ func runPluginTests(m *testing.M) int {
 }
 
 func fakeUsage() error {
-	input, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		return err
+	version := "1.5.23"
+	expected := []string{"usage", "--json"}
+	if os.Getenv("CPA_TEST_LEGACY_USAGE") == "1" {
+		version = "1.5.20"
+		expected = []string{"-p", "/usage", "--output-format", "json"}
 	}
-	if strings.TrimSpace(string(input)) != "/usage" {
+	if slices.Equal(os.Args[1:], []string{"--version"}) {
+		fmt.Println(version)
+		return nil
+	}
+	if !slices.Equal(os.Args[1:], expected) {
 		return errors.New("unexpected command to the test agy")
 	}
 	if msg := os.Getenv("CPA_TEST_USAGE_ERROR"); msg != "" {
