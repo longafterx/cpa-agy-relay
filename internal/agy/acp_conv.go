@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -157,7 +156,7 @@ type acpPlan struct {
 	follow        []acpPromptBlock
 	reuse         *acpConv
 	scope         string
-	chatReq       chatCompletionRequest
+	chatReq       turnRequest
 	opts          agyOptions
 	cfg           Config
 	debug         string
@@ -195,12 +194,12 @@ func convScope(cfg Config, opts agyOptions) string {
 }
 
 func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
-	chatReq, err := decodeChatRequest(req.Payload)
+	chatReq, err := req.readTurn()
 	if err != nil {
 		return nil, err
 	}
 	plan := &acpPlan{
-		scope:   convScope(cfg, opts),
+		scope:   convScope(cfg, opts) + chatReq.cacheScope(),
 		chatReq: chatReq,
 		opts:    opts,
 		cfg:     cfg,
@@ -270,7 +269,7 @@ func (p *acpPlan) usesPromptFallback() bool {
 }
 
 func (p *acpPlan) followUp(sessionID string, last int) ([]acpPromptBlock, []string, error) {
-	if p.usesPromptFallback() {
+	if p.usesPromptFallback() || p.chatReq.directive() != "" {
 		// The session holds the history. Send the current tool definitions and
 		// new messages even when reusing a session by its transcript.
 		opts := p.opts
@@ -309,7 +308,10 @@ func (p *acpPlan) retainConv(conv *acpConv, reply string, toolCalls []toolcall.C
 	}
 	assistant := chatMessage{Role: "assistant"}
 	if isToolCall {
-		assistant.Content = json.RawMessage("null")
+		if reply != "" {
+			assistant.Phase = "commentary"
+			assistant.Content, _ = json.Marshal(reply)
+		}
 		assistant.ToolCalls, _ = json.Marshal(toolCalls)
 	} else {
 		assistant.Content, _ = json.Marshal(reply)
@@ -352,6 +354,9 @@ func buildFollowUpPrompt(messages []chatMessage, hasTools bool, workdir string, 
 			return "", fmt.Errorf("message %d: %w", i+1, err)
 		}
 		b.WriteString("--- message role=" + canonRole(msg.Role))
+		if msg.Phase != "" {
+			b.WriteString(" phase=" + msg.Phase)
+		}
 		if msg.Name != "" {
 			b.WriteString(" name=" + msg.Name)
 		}
@@ -369,8 +374,7 @@ func buildFollowUpPrompt(messages []chatMessage, hasTools bool, workdir string, 
 	return b.String(), nil
 }
 
-// convKey fingerprints a transcript. It ignores what proxies rewrite on the way back (tool call IDs,
-// whitespace, argument key order, text-vs-block content) so a client's echo matches what was sent.
+// Fingerprint the ordered transcript, including call/result IDs and exact text.
 func convKey(scope string, tools []json.RawMessage, messages []chatMessage) string {
 	h := sha256.New()
 	write := func(s string) {
@@ -384,7 +388,11 @@ func convKey(scope string, tools []json.RawMessage, messages []chatMessage) stri
 	write("\x1e")
 	for _, m := range messages {
 		write(canonRole(m.Role))
-		write(canonText(m.Content))
+		if m.Phase == "commentary" {
+			write(m.Phase)
+		}
+		write(canonContent(m.Content))
+		write(m.ToolCallID)
 		for _, call := range canonToolCalls(m.ToolCalls) {
 			write(call)
 		}
@@ -397,8 +405,7 @@ func canonRole(role string) string {
 	switch r := strings.ToLower(strings.TrimSpace(role)); r {
 	case "", "user":
 		return "user"
-	case "developer":
-		return "system"
+
 	default:
 		return r
 	}
@@ -440,6 +447,7 @@ func canonToolCalls(raw json.RawMessage) []string {
 		return nil
 	}
 	var calls []struct {
+		ID       string `json:"id"`
 		Function struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
@@ -450,16 +458,17 @@ func canonToolCalls(raw json.RawMessage) []string {
 	}
 	out := make([]string, 0, len(calls))
 	for _, c := range calls {
-		out = append(out, c.Function.Name+"("+canonJSON(json.RawMessage(toolcall.NormalizeArguments(c.Function.Arguments)))+")")
+		out = append(out, c.ID+"\x00"+c.Function.Name+"("+canonJSON(json.RawMessage(toolcall.NormalizeArguments(c.Function.Arguments)))+")")
 	}
-	sort.Strings(out)
 	return out
 }
 
 // canonJSON re-encodes JSON with sorted object keys; invalid JSON is returned trimmed.
 func canonJSON(raw json.RawMessage) string {
 	var v any
-	if json.Unmarshal(raw, &v) != nil {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if dec.Decode(&v) != nil {
 		return strings.TrimSpace(string(raw))
 	}
 	out, _ := json.Marshal(v)

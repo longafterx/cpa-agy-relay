@@ -26,6 +26,7 @@ type Model struct {
 }
 
 type Request struct {
+	turn            *turnRequest
 	output          StreamOutput
 	AuthID          string
 	AuthProvider    string

@@ -22,6 +22,8 @@ type agyUsage struct {
 }
 
 type agyResult struct {
+	incomplete     bool
+	identities     map[string]toolIdentity
 	nativeMCP      bool
 	toolCalls      []toolcall.Call
 	ConversationID string   `json:"conversation_id"`
@@ -222,8 +224,7 @@ func defaultEffortForModel(model string) string {
 }
 
 func parseExecutionOptions(req Request, cfg Config) (agyOptions, string) {
-	var chatReq chatCompletionRequest
-	_ = json.Unmarshal(req.Payload, &chatReq)
+	chatReq, _ := req.readTurn()
 
 	requestedModel := strings.TrimSpace(req.Model)
 	if requestedModel == "" {
@@ -232,7 +233,7 @@ func parseExecutionOptions(req Request, cfg Config) (agyOptions, string) {
 
 	effort := ""
 	// 1. CLIProxyAPI thinking suffix (e.g. model(high)). The host normally moves it into
-	// reasoning_effort itself, but passes it through for models it has no metadata for.
+	// reasoning.effort itself, but passes it through for models it has no metadata for.
 	if open := strings.LastIndex(requestedModel, "("); open > 0 && strings.HasSuffix(requestedModel, ")") {
 		effort = normalizeEffort(requestedModel[open+1 : len(requestedModel)-1])
 		requestedModel = strings.TrimSpace(requestedModel[:open])

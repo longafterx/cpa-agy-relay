@@ -158,9 +158,9 @@ func TestResolveExecutionOptions(t *testing.T) {
 
 	// 1. From payload JSON
 	payload, _ := json.Marshal(map[string]any{
-		"model":            "agy-relay/default",
-		"reasoning_effort": "medium",
-		"conversation_id":  "conv-from-payload",
+		"model": "agy-relay/default",
+		"input": "hi", "reasoning": map[string]string{"effort": "medium"},
+		"conversation_id": "conv-from-payload",
 	})
 	req := Request{
 		Model:   "agy-relay/default",
@@ -177,7 +177,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 	// 2. From model suffix: e.g. agy-relay/default:high
 	req2 := Request{
 		Model:   "agy-relay/default:high",
-		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+		Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 	}
 	opts2 := resolveExecutionOptions(req2, cfg)
 	if opts2.ReasoningEffort != "high" {
@@ -191,7 +191,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 	req3 := Request{
 		Model:   "agy-relay/default",
 		Headers: headers,
-		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+		Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 	}
 	opts3 := resolveExecutionOptions(req3, cfg)
 	if opts3.ConversationID != "conv-from-header" {
@@ -204,7 +204,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 	// 4. Built-in alias: antigravity/gemini-3.8-flash-high splits suffix into high effort and base model gemini-3.8-flash
 	req4 := Request{
 		Model:   "antigravity/gemini-3.8-flash-high",
-		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+		Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 	}
 	opts4 := resolveExecutionOptions(req4, cfg)
 	if opts4.ReasoningEffort != "high" {
@@ -217,7 +217,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 	// 5. Explicit model alias (gemini-3.8-flash-high) splits into base model and high effort, ignoring payload low effort
 	req5 := Request{
 		Model:   "agy-relay/gemini-3.8-flash-high",
-		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}`),
+		Payload: []byte(`{"input":[{"role":"user","content":"hi"}],"reasoning":{"effort":"low"}}`),
 	}
 	opts5 := resolveExecutionOptions(req5, cfg)
 	if opts5.ReasoningEffort != "high" {
@@ -230,7 +230,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 	// 6. Colon override on model with effort suffix: gemini-3.8-flash-high:low overrides effort to low and strips -high
 	req6 := Request{
 		Model:   "agy-relay/gemini-3.8-flash-high:low",
-		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+		Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 	}
 	opts6 := resolveExecutionOptions(req6, cfg)
 	if opts6.ReasoningEffort != "low" {
@@ -243,7 +243,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 	// 7. Base model gemini-3.8-flash with payload reasoning_effort
 	req7 := Request{
 		Model:   "agy-relay/gemini-3.8-flash",
-		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}`),
+		Payload: []byte(`{"input":[{"role":"user","content":"hi"}],"reasoning":{"effort":"low"}}`),
 	}
 	opts7 := resolveExecutionOptions(req7, cfg)
 	if opts7.ReasoningEffort != "low" {
@@ -256,7 +256,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 	// 8. Base model without any effort provided falls back to model default (high)
 	req8 := Request{
 		Model:   "agy-relay/gemini-3.8-flash",
-		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+		Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 	}
 	opts8 := resolveExecutionOptions(req8, DefaultConfig())
 	if opts8.ReasoningEffort != "high" {
@@ -269,7 +269,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 	// 9. Claude model does not support effort and effort is cleared
 	req9 := Request{
 		Model:   "agy-relay/claude-sonnet-4-6",
-		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high"}`),
+		Payload: []byte(`{"input":[{"role":"user","content":"hi"}],"reasoning":{"effort":"high"}}`),
 	}
 	opts9 := resolveExecutionOptions(req9, cfg)
 	if opts9.ReasoningEffort != "" {
@@ -282,7 +282,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 	// 10. CLIProxyAPI thinking suffix that the host passed through: agy-relay/gemini-3.8-flash(low)
 	req10 := Request{
 		Model:   "agy-relay/gemini-3.8-flash(low)",
-		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high"}`),
+		Payload: []byte(`{"input":[{"role":"user","content":"hi"}],"reasoning":{"effort":"high"}}`),
 	}
 	opts10 := resolveExecutionOptions(req10, cfg)
 	if opts10.ReasoningEffort != "low" || opts10.NativeModel != "gemini-3.8-flash" {
@@ -292,7 +292,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 	// 11. A numeric budget suffix is stripped from the model and falls back to other sources
 	req11 := Request{
 		Model:   "agy-relay/gemini-3.8-flash(8192)",
-		Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"medium"}`),
+		Payload: []byte(`{"input":[{"role":"user","content":"hi"}],"reasoning":{"effort":"medium"}}`),
 	}
 	opts11 := resolveExecutionOptions(req11, cfg)
 	if opts11.ReasoningEffort != "medium" || opts11.NativeModel != "gemini-3.8-flash" {
@@ -310,7 +310,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 			name: "dash xhigh suffix",
 			req: Request{
 				Model:   "agy-relay/gemini-4-hydrogen-xhigh",
-				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+				Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
 			wantEffort: "xhigh",
@@ -319,7 +319,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 			name: "dash extra-high alias suffix",
 			req: Request{
 				Model:   "agy-relay/gemini-4-hydrogen-extra-high",
-				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+				Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
 			wantEffort: "xhigh",
@@ -328,7 +328,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 			name: "dash max suffix",
 			req: Request{
 				Model:   "agy-relay/gemini-4-hydrogen-max",
-				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+				Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
 			wantEffort: "max",
@@ -337,7 +337,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 			name: "colon xhigh on default",
 			req: Request{
 				Model:   "agy-relay/default:xhigh",
-				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+				Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "",
 			wantEffort: "xhigh",
@@ -346,7 +346,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 			name: "colon max overrides dash suffix",
 			req: Request{
 				Model:   "agy-relay/gemini-4-hydrogen-xhigh:max",
-				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+				Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
 			wantEffort: "max",
@@ -355,7 +355,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 			name: "paren xhigh suffix",
 			req: Request{
 				Model:   "agy-relay/gemini-4-hydrogen(xhigh)",
-				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}`),
+				Payload: []byte(`{"input":[{"role":"user","content":"hi"}],"reasoning":{"effort":"low"}}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
 			wantEffort: "xhigh",
@@ -364,7 +364,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 			name: "paren max suffix",
 			req: Request{
 				Model:   "agy-relay/gemini-4-hydrogen(max)",
-				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+				Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
 			wantEffort: "max",
@@ -373,7 +373,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 			name: "payload xhigh",
 			req: Request{
 				Model:   "agy-relay/gemini-4-hydrogen",
-				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"xhigh"}`),
+				Payload: []byte(`{"input":[{"role":"user","content":"hi"}],"reasoning":{"effort":"xhigh"}}`),
 			},
 			wantModel:  "gemini-4-hydrogen",
 			wantEffort: "xhigh",
@@ -386,7 +386,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 				return Request{
 					Model:   "agy-relay/gemini-4-hydrogen",
 					Headers: h,
-					Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+					Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 				}
 			}(),
 			wantModel:  "gemini-4-hydrogen",
@@ -400,7 +400,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 				return Request{
 					Model:   "agy-relay/gemini-4-hydrogen",
 					Headers: h,
-					Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+					Payload: []byte(`{"input":[{"role":"user","content":"hi"}]}`),
 				}
 			}(),
 			wantModel:  "gemini-4-hydrogen",
@@ -410,7 +410,7 @@ func TestResolveExecutionOptions(t *testing.T) {
 			name: "claude clears max effort",
 			req: Request{
 				Model:   "agy-relay/claude-opus-4-6-thinking",
-				Payload: []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"max"}`),
+				Payload: []byte(`{"input":[{"role":"user","content":"hi"}],"reasoning":{"effort":"max"}}`),
 			},
 			wantModel:  "claude-opus-4-6-thinking",
 			wantEffort: "",
@@ -443,40 +443,6 @@ func TestClassifyAgyErrorUnsupportedEffortIsRequestScoped(t *testing.T) {
 		if pe.Code != CodeRequestScoped || pe.HTTPStatus != http.StatusBadRequest {
 			t.Fatalf("classifyAgyError(%q) = %s/%d, want %s/400", msg, pe.Code, pe.HTTPStatus, CodeRequestScoped)
 		}
-	}
-}
-
-func TestFinishPluginStreamPropagatesDoneEmitError(t *testing.T) {
-	wantErr := errors.New("broken pipe")
-	var gotCloseErr error
-	var emitted [][]byte
-
-	finishPluginStream("stream-1", false, func(_ string, payload []byte) error {
-		emitted = append(emitted, append([]byte(nil), payload...))
-		return wantErr
-	}, func(_ string, err error) {
-		gotCloseErr = err
-	})
-	if len(emitted) != 1 || string(emitted[0]) != "data: [DONE]\n\n" {
-		t.Fatalf("emitted = %q, want data: [DONE]\\n\\n", emitted)
-	}
-	if !errors.Is(gotCloseErr, wantErr) {
-		t.Fatalf("close err = %v, want %v", gotCloseErr, wantErr)
-	}
-
-	gotCloseErr = errors.New("unexpected")
-	emitted = nil
-	finishPluginStream("stream-2", true, func(_ string, payload []byte) error {
-		emitted = append(emitted, payload)
-		return wantErr
-	}, func(_ string, err error) {
-		gotCloseErr = err
-	})
-	if len(emitted) != 0 {
-		t.Fatalf("raw stream must not emit [DONE], got %q", emitted)
-	}
-	if gotCloseErr != nil {
-		t.Fatalf("raw stream close err = %v, want nil", gotCloseErr)
 	}
 }
 

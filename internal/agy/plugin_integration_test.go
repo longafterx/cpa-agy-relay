@@ -163,7 +163,7 @@ func TestModelStaticAndRegisterNeverRunDiscovery(t *testing.T) {
 
 func TestCountTokensNeverRunsDiscovery(t *testing.T) {
 	env := agy.NewDiscoveryFixture(t)
-	body := []byte(`{"AuthID":"a","Model":"agy-relay/model-a","Payload":"` + base64.StdEncoding.EncodeToString([]byte(`{"messages":[{"role":"user","content":"hi"}]}`)) + `"}`)
+	body := []byte(`{"AuthID":"a","Model":"agy-relay/model-a","Payload":"` + base64.StdEncoding.EncodeToString([]byte(`{"input":[{"role":"user","content":"hi"}]}`)) + `"}`)
 	if _, err := dispatch("executor.count_tokens", body); err != nil {
 		t.Fatal(err)
 	}

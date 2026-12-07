@@ -77,6 +77,19 @@ func packageLibrary(libraryPath, archivePath string) ([]byte, error) {
 		return nil, fmt.Errorf("copy library: %w", err)
 	}
 
+	notices, err := os.ReadFile("THIRD_PARTY_NOTICES.md")
+	if err != nil {
+		archive.Close()
+		return nil, fmt.Errorf("read third-party notices: %w", err)
+	}
+	noticeEntry, err := writer.Create("THIRD_PARTY_NOTICES.md")
+	if err == nil {
+		_, err = noticeEntry.Write(notices)
+	}
+	if err != nil {
+		archive.Close()
+		return nil, fmt.Errorf("write third-party notices: %w", err)
+	}
 	if err := writer.Close(); err != nil {
 		archive.Close()
 		return nil, fmt.Errorf("close zip writer: %w", err)

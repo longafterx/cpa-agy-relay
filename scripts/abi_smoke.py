@@ -192,6 +192,8 @@ def main() -> int:
                     f"plugin version mismatch: expected {expected_version!r}, got {actual_version!r}"
                 )
         assert result["capabilities"]["executor_model_scope"] == "oauth"
+        for key in ("executor_input_formats", "executor_output_formats"):
+            assert result["capabilities"][key] == ["responses", "codex"]
         fields = {f["Name"]: f for f in result["metadata"]["ConfigFields"]}
         assert result["metadata"]["Name"] == "AgyRelay"
         logo_type, logo_data = result["metadata"]["Logo"].split(",", 1)
@@ -238,22 +240,22 @@ def main() -> int:
         if rc != 0 or route["result"]["Handled"]:
             raise RuntimeError(f"model.route must not handle under oauth scope: {route}")
 
-        chat_request = {
+        response_request = {
             "model": "agy-relay/mock-model-high",
-            "messages": [{"role": "user", "content": "hello"}],
-            "reasoning_effort": "high",
+            "input": [{"role": "user", "content": "hello"}],
+            "reasoning": {"effort": "high"},
         }
         rc, execution = call(
             "executor.execute",
             {
                 "Model": "agy-relay/mock-model-high",
-                "Payload": base64.b64encode(json.dumps(chat_request).encode()).decode(),
+                "Payload": base64.b64encode(json.dumps(response_request).encode()).decode(),
             },
         )
         if rc != 0 or not execution.get("ok"):
             raise RuntimeError(f"executor failed: {execution}")
         openai_payload = json.loads(base64.b64decode(execution["result"]["Payload"]))
-        content = openai_payload["choices"][0]["message"]["content"]
+        content = openai_payload["output"][0]["content"][0]["text"]
         if content != "mock response":
             raise RuntimeError(f"unexpected assistant content: {content!r}")
         if openai_payload["usage"]["total_tokens"] != 13:
@@ -262,11 +264,21 @@ def main() -> int:
         if not conversation_id.startswith("agy.v1."):
             raise RuntimeError(f"expected conversation_id in payload: {openai_payload}")
 
+        # CPA's codex translators read a terminal event on non-streaming calls.
+        rc, translated = call("executor.execute", {
+            "Format": "codex", "SourceFormat": "codex", "Model": response_request["model"],
+            "Payload": base64.b64encode(json.dumps(response_request).encode()).decode(),
+        })
+        assert rc == 0 and translated.get("ok"), translated
+        event = json.loads(base64.b64decode(translated["result"]["Payload"]))
+        assert event["type"] == "response.completed" and event["response"]["object"] == "response"
+        assert event["response"]["output"] == [dict(openai_payload["output"][0], id=event["response"]["output"][0]["id"])]
+
         # Go returns stream headers immediately, then calls the C host for chunks and closure.
         for stream_id in ("accept", "reject"):
             rc, stream = call("executor.execute_stream", {
-                "Model": chat_request["model"],
-                "Payload": base64.b64encode(json.dumps(chat_request).encode()).decode(),
+                "Model": response_request["model"],
+                "Payload": base64.b64encode(json.dumps(response_request).encode()).decode(),
                 "stream_id": stream_id,
             })
             assert rc == 0 and stream["result"]["headers"]["Content-Type"] == ["text/event-stream"], stream
@@ -279,14 +291,19 @@ def main() -> int:
                 assert method == b"host.stream.emit", method
                 chunks.append(base64.b64decode(event["payload"]))
             if stream_id == "accept":
-                assert not event.get("error") and chunks[-1] == b"data: [DONE]\n\n", (chunks, event)
-                assert any(b'"content":"mock response"' in chunk for chunk in chunks), chunks
+                assert not event.get("error"), event
+                frames = [json.loads(frame.split(b"data: ", 1)[1]) for frame in chunks]
+                assert [e["sequence_number"] for e in frames] == list(range(len(frames))), frames
+                assert frames[0]["type"] == "response.created" and frames[-1]["type"] == "response.completed"
+                assert "".join(e["delta"] for e in frames if e["type"] == "response.output_text.delta") == content
+                assert frames[-1]["response"]["output"][0]["content"][0]["text"] == content
+                assert frames[-1]["response"]["usage"] == openai_payload["usage"]
             else:
                 assert event["error_detail"]["message"] == "closed: stream closed", event
 
         # Retire the resident and resume with each capability supported by the official CLI.
-        chat_request["conversation_id"] = conversation_id
-        chat_request["messages"] += [
+        response_request["conversation_id"] = conversation_id
+        response_request["input"] += [
             {"role": "assistant", "content": "mock response"},
             {"role": "user", "content": "next turn"},
         ]
@@ -299,15 +316,15 @@ def main() -> int:
             })
             assert rc == 0 and changed.get("ok"), changed
             rc, execution = call("executor.execute", {
-                "Model": chat_request["model"], "Payload": base64.b64encode(json.dumps(chat_request).encode()).decode(),
+                "Model": response_request["model"], "Payload": base64.b64encode(json.dumps(response_request).encode()).decode(),
             })
             assert rc == 0 and execution.get("ok"), execution
             resumed = json.loads(base64.b64decode(execution["result"]["Payload"]))
             assert resumed["conversation_id"] == conversation_id, resumed
-            assert resumed["choices"][0]["message"]["content"] == "mock response", resumed
+            assert resumed["output"][0]["content"][0]["text"] == "mock response", resumed
 
         # A client prompt must never be expanded as an agy slash command.
-        slash_request = {"model": "agy-relay/mock-model-high", "messages": [{"role": "user", "content": "/usage"}]}
+        slash_request = {"model": "agy-relay/mock-model-high", "input": [{"role": "user", "content": "/usage"}]}
         rc, execution = call(
             "executor.execute",
             {"Model": "agy-relay/mock-model-high", "Payload": base64.b64encode(json.dumps(slash_request).encode()).decode()},
@@ -315,11 +332,11 @@ def main() -> int:
         if rc != 0 or not execution.get("ok"):
             raise RuntimeError(f"slash-command executor call failed: {execution}")
         slash_payload = json.loads(base64.b64decode(execution["result"]["Payload"]))
-        if slash_payload["choices"][0]["message"]["content"] != "mock response":
+        if slash_payload["output"][0]["content"][0]["text"] != "mock response":
             raise RuntimeError(f"client prompt was run as a slash command: {slash_payload}")
 
         # Client payload faults must not cool down the agy credential.
-        bad_request = {"model": "agy-relay/mock-model-high", "messages": []}
+        bad_request = {"model": "agy-relay/mock-model-high", "input": []}
         rc, execution = call(
             "executor.execute",
             {"Model": "agy-relay/mock-model-high", "Payload": base64.b64encode(json.dumps(bad_request).encode()).decode()},

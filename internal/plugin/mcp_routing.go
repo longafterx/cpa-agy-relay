@@ -33,6 +33,14 @@ func nativeResultID(body []byte) string {
 	var envelope struct {
 		Input    json.RawMessage
 		Messages []json.RawMessage
+		Contents []struct {
+			Parts []struct {
+				FunctionResponse struct {
+					ID     string
+					CallID string `json:"call_id"`
+				}
+			}
+		}
 	}
 	if json.Unmarshal(body, &envelope) != nil {
 		return ""
@@ -41,6 +49,19 @@ func nativeResultID(body []byte) string {
 	if len(envelope.Input) > 0 {
 		if json.Unmarshal(envelope.Input, &messages) != nil {
 			return ""
+		}
+	}
+	if len(messages) == 0 && len(envelope.Contents) > 0 {
+		parts := envelope.Contents[len(envelope.Contents)-1].Parts
+		if len(parts) == 1 {
+			reply := parts[0].FunctionResponse
+			id := reply.ID
+			if id == "" {
+				id = reply.CallID
+			}
+			if validMCPCallID(id) {
+				return id
+			}
 		}
 	}
 	if len(messages) == 0 {
@@ -57,7 +78,7 @@ func nativeResultID(body []byte) string {
 	}
 	var id string
 	switch {
-	case last.Type == "function_call_output":
+	case last.Type == "function_call_output" || last.Type == "custom_tool_call_output" || last.Type == "tool_search_output":
 		id = last.CallID
 	case last.Role == "tool":
 		id = last.ToolCallID
@@ -70,8 +91,12 @@ func nativeResultID(body []byte) string {
 			id = parts[0].ToolUseID
 		}
 	}
-	if strings.HasPrefix(id, agy.MCPCallPrefix) && len(id) == len(agy.MCPCallPrefix)+32 {
+	if validMCPCallID(id) {
 		return id
 	}
 	return ""
+}
+
+func validMCPCallID(id string) bool {
+	return strings.HasPrefix(id, agy.MCPCallPrefix) && len(id) == len(agy.MCPCallPrefix)+32
 }

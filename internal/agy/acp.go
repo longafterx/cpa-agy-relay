@@ -836,12 +836,16 @@ func runACPTurn(ctx context.Context, c *acpClient, sessionID string, sink *acpSi
 			if res.StopReason == "cancelled" {
 				return agyResult{}, newRetryableError("agy_cancelled", "Antigravity turn was cancelled", http.StatusBadGateway), false
 			}
+			if res.StopReason == "max_turn_requests" {
+				return agyResult{}, NewError(CodeRequestScoped, "agy reached its per-turn request limit", 502), false
+			}
 			if res.StopReason == "refusal" {
 				return agyResult{}, NewError("agy_refusal", "Antigravity refused the request", http.StatusBadRequest), false
 			}
 			return agyResult{
 				ConversationID: sessionID,
 				Status:         "SUCCESS",
+				incomplete:     res.StopReason == "max_tokens",
 				Response:       text.String(),
 				Usage:          acpUsageToAgy(res.Usage),
 			}, nil, false

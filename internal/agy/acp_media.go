@@ -140,7 +140,13 @@ func acpMediaBlock(block map[string]any, workdir string, requestKeep map[string]
 		if ref == "" {
 			ref = nestedString(block, "file", "file_url")
 		}
+		if ref == "" {
+			ref, _ = block["file_url"].(string)
+		}
 		name = nestedString(block, "file", "filename")
+		if name == "" {
+			name, _ = block["filename"].(string)
+		}
 		if data, mimeType, err = decodeMediaRef(ref, mimeFromName(name)); err != nil {
 			return nil, "", err
 		}

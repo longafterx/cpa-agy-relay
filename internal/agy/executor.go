@@ -1,11 +1,8 @@
 package agy
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
-
-	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
 type agyExecution struct {
@@ -20,6 +17,11 @@ func prepareExecution(req Request) (agyExecution, error) {
 	if err != nil {
 		return agyExecution{}, err
 	}
+	chat, err := req.readTurn()
+	if err != nil {
+		return agyExecution{}, err
+	}
+	req.turn = &chat
 	opts, model := parseExecutionOptions(req, cfg)
 	session := conversationRef{Home: SessionHome(cfg.AccountHome), Managed: req.AuthID != ""}
 	nativeID, handoff, err := resolveConversation(opts.ConversationID, req.Headers, session)
@@ -27,15 +29,7 @@ func prepareExecution(req Request) (agyExecution, error) {
 		return agyExecution{}, err
 	}
 	if handoff {
-		chat, err := decodeChatRequest(req.Payload)
-		if err != nil {
-			return agyExecution{}, err
-		}
 		if err := addHandoffContext(&chat); err != nil {
-			return agyExecution{}, err
-		}
-		req.Payload, err = json.Marshal(chat)
-		if err != nil {
 			return agyExecution{}, err
 		}
 	}
@@ -57,7 +51,7 @@ func CountTokens(req Request) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	chat, err := decodeChatRequest(req.Payload)
+	chat, err := req.readTurn()
 	if err != nil {
 		return 0, err
 	}
@@ -96,7 +90,7 @@ func Execute(req Request) (Response, error) {
 	}
 	run.session.NativeID = result.ConversationID
 	result.ConversationID = run.session.clientID()
-	payload, err := makeChatCompletion(req.Model, toolcall.DeclaredNames(req.Payload), result)
+	payload, err := makeResponse(run.req, result)
 	if err != nil {
 		return Response{}, err
 	}

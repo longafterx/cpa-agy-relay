@@ -98,12 +98,11 @@ func TestNormalizeArgumentsCompactsPrettyJSON(t *testing.T) {
 }
 
 func TestDeclaredToolNames(t *testing.T) {
-	payload := []byte(`{"tools":[{"type":"function","function":{"name":"bash"}},{"type":"function","function":{"name":"subagent"}}]}`)
-	got := DeclaredNames(payload)
+	got := NamesFromSpecs([]json.RawMessage{json.RawMessage(`{"type":"function","name":"bash"}`), json.RawMessage(`{"type":"function","name":"subagent"}`)})
 	if len(got) != 2 || got[0] != "bash" || got[1] != "subagent" {
 		t.Fatalf("DeclaredNames = %v", got)
 	}
-	if names := DeclaredNames([]byte(`{"model":"agy-relay/default"}`)); len(names) != 0 {
+	if names := NamesFromSpecs(nil); len(names) != 0 {
 		t.Fatalf("expected no names, got %v", names)
 	}
 }

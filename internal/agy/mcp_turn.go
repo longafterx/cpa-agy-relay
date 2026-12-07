@@ -3,6 +3,7 @@ package agy
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,17 +18,19 @@ import (
 )
 
 type mcpTurn struct {
-	sessionID atomic.Pointer[string]
-	authID    string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	scope     string
-	home      string
-	bridge    *mcpBridge
-	text      chan string
-	done      chan struct{}
-	result    agyResult
-	err       error
+	identities map[string]toolIdentity
+	directives string
+	sessionID  atomic.Pointer[string]
+	authID     string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	scope      string
+	home       string
+	bridge     *mcpBridge
+	text       chan string
+	done       chan struct{}
+	result     agyResult
+	err        error
 }
 
 func mcpScope(req Request, cfg Config, opts agyOptions) string {
@@ -55,7 +58,10 @@ func mcpContinuation(msgs []chatMessage) (chatMessage, bool, error) {
 
 type mcpResultPart struct {
 	Type, Text string
-	ImageURL   struct{ URL string } `json:"image_url"`
+	ImageURL   string `json:"image_url"`
+	FileData   string `json:"file_data"`
+	FileURL    string `json:"file_url"`
+	Filename   string
 }
 
 func mcpResultParts(raw json.RawMessage) ([]mcpResultPart, error) {
@@ -65,14 +71,18 @@ func mcpResultParts(raw json.RawMessage) ([]mcpResultPart, error) {
 	}
 	var parts []mcpResultPart
 	if err := json.Unmarshal(raw, &parts); err != nil {
-		return nil, NewError(CodeRequestScoped, "MCP tool result must be text or Chat Completions content parts", 400)
+		return nil, NewError(CodeRequestScoped, "MCP tool result must be text or Responses content parts", 400)
 	}
 	for _, p := range parts {
 		switch p.Type {
-		case "text", "output_text":
-		case "image_url":
-			if p.ImageURL.URL == "" {
+		case "text", "input_text", "output_text":
+		case "input_image":
+			if p.ImageURL == "" {
 				return nil, NewError(CodeRequestScoped, "MCP tool result image_url requires a URL", 400)
+			}
+		case "input_file":
+			if p.FileData == "" && p.FileURL == "" {
+				return nil, inputError("tool result file requires file_data or file_url")
 			}
 		default:
 			return nil, NewError(CodeRequestScoped, "unsupported MCP tool result block: "+p.Type, 400)
@@ -89,14 +99,25 @@ func nativeToolContent(raw json.RawMessage) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, len(parts))
 	for _, p := range parts {
 		switch p.Type {
-		case "text", "output_text":
+		case "text", "input_text", "output_text":
 			out = append(out, map[string]any{"type": "text", "text": p.Text})
-		case "image_url":
-			content, err := acpImageBlock(p.ImageURL.URL)
+		case "input_image":
+			content, err := acpImageBlock(p.ImageURL)
 			if err != nil {
 				return nil, err
 			}
 			out = append(out, map[string]any(content))
+		case "input_file":
+			data, mime, err := decodeMediaRef(nonEmpty(p.FileData, p.FileURL), mimeFromName(p.Filename))
+			if err != nil {
+				return nil, inputError("invalid tool result file: " + err.Error())
+			}
+			if len(data) == 0 || len(data) > acpMediaMaxBytes {
+				return nil, inputError("invalid tool result file size")
+			}
+			out = append(out, map[string]any{"type": "resource", "resource": map[string]any{
+				"uri": fmt.Sprintf("urn:sha256:%x", sha256.Sum256(data)), "mimeType": mime, "blob": base64.StdEncoding.EncodeToString(data),
+			}})
 		}
 	}
 	return out, nil
@@ -118,17 +139,20 @@ func (t *mcpTurn) next(ctx context.Context, messages []chatMessage, required boo
 			calls, _ := json.Marshal([]toolcall.Call{call.call})
 			text, _ := json.Marshal(segment.String())
 			assistant := chatMessage{Role: "assistant", Content: text, ToolCalls: calls}
+			if segment.Len() > 0 {
+				assistant.Phase = "commentary"
+			}
 			history := append(messages[:len(messages):len(messages)], assistant)
 			if err := mcpTurns.park(t, call, convKey("", nil, history)); err != nil {
 				t.cancel()
 				return agyResult{}, err
 			}
-			return agyResult{ConversationID: *t.sessionID.Load(), nativeMCP: true, toolCalls: []toolcall.Call{call.call}, Response: segment.String()}, nil
+			return agyResult{ConversationID: *t.sessionID.Load(), nativeMCP: true, identities: t.identities, toolCalls: []toolcall.Call{call.call}, Response: segment.String()}, nil
 		case <-t.done:
 			result := t.result
 			result.Response = segment.String()
 			result.nativeMCP = true
-			if t.err == nil && required {
+			if t.err == nil && required && !result.incomplete {
 				return agyResult{}, NewError(CodeRequestScoped, "agy completed without the required MCP tool call", 502)
 			}
 			return result, t.err
@@ -146,22 +170,21 @@ func (p *acpPlan) routeMCP(req Request) error {
 	if err != nil {
 		return err
 	}
-	if !resume && len(chat.Tools) == 0 {
+	if !resume && len(chat.Tools) == 0 && !(chat.ToolChoice == "none" && len(chat.identities) > 0) {
 		return nil
 	}
 	suppliedTools := chat.Tools != nil
-	catalog, required, err := requestedMCPCatalog(chat)
+	catalog, err := makeMCPCatalog(chat.Tools)
 	if err != nil {
 		return err
 	}
-	chat.requiredTool = required
 	if catalog.fits() {
 		p.nativeCatalog = &catalog
 		chat.nativeTools = true
 	} else {
 		// A fallback must not grant agy's local tools additional permissions.
 		p.cfg.DangerouslySkipPermissions = false
-		p.scope = mcpScope(req, p.cfg, p.opts)
+		p.scope = mcpScope(req, p.cfg, p.opts) + chat.cacheScope()
 	}
 	if !resume {
 		return nil
@@ -175,7 +198,10 @@ func (p *acpPlan) routeMCP(req Request) error {
 	if p.opts.ConversationID != "" && p.opts.ConversationID != *w.turn.sessionID.Load() {
 		return NewError(CodeRequestScoped, "MCP call belongs to a different conversation", 409)
 	}
-	changed := suppliedTools && !reflect.DeepEqual(catalog, w.turn.bridge.catalog)
+	changed := chat.cacheScope() != w.turn.directives
+	if suppliedTools && (!reflect.DeepEqual(catalog, w.turn.bridge.catalog) || !reflect.DeepEqual(chat.identities, w.turn.identities)) {
+		changed = true
+	}
 	if chat.ToolChoice == "none" && len(w.turn.bridge.catalog.tools) > 0 {
 		changed = true
 	}
@@ -245,6 +271,7 @@ func (p *acpPlan) executeNativeMCP(
 	// The upstream turn outlives the first HTTP response while Codex executes a tool.
 	life, cancel := context.WithTimeout(context.Background(), requestTimeout(cfg))
 	t := &mcpTurn{
+		identities: chat.identities, directives: chat.cacheScope(),
 		authID: req.AuthID, home: cfg.AccountHome, scope: scope,
 		ctx: life, cancel: cancel, text: make(chan string), done: make(chan struct{}),
 	}

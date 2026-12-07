@@ -143,7 +143,7 @@ func TestACPResidentExecutionAndSessionReuse(t *testing.T) {
 	req1 := Request{
 		Model:        "agy-relay/gemini-4-hydrogen:xhigh",
 		AuthMetadata: authMeta,
-		Payload:      []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[{"role":"user","content":"hello"}]}`),
+		Payload:      []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","input":[{"role":"user","content":"hello"}]}`),
 	}
 	resp1, err := Execute(req1)
 	if err != nil {
@@ -153,7 +153,7 @@ func TestACPResidentExecutionAndSessionReuse(t *testing.T) {
 	if err := json.Unmarshal(resp1.Payload, &body1); err != nil {
 		t.Fatal(err)
 	}
-	content1, _ := body1["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"].(string)
+	content1, _ := body1["output"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 	if content1 != "acp ok (sess-2)" {
 		t.Fatalf("unexpected turn 1 response: %s", resp1.Payload)
 	}
@@ -161,16 +161,16 @@ func TestACPResidentExecutionAndSessionReuse(t *testing.T) {
 		t.Fatalf("ACP response must expose a signed conversation ID: %s", resp1.Payload)
 	}
 	usage := body1["usage"].(map[string]any)
-	// inputTokens(10) + cachedReadTokens(5) = 15 prompt_tokens
-	if usage["prompt_tokens"] != float64(15) {
-		t.Fatalf("prompt_tokens = %v, want 15", usage["prompt_tokens"])
+	// inputTokens(10) + cachedReadTokens(5) = 15 input_tokens
+	if usage["input_tokens"] != float64(15) {
+		t.Fatalf("input_tokens = %v, want 15", usage["input_tokens"])
 	}
 
 	// Turn 2: repeats turn 1's transcript -> reuses sess-2 on the same resident PID!
 	req2 := Request{
 		Model:        "agy-relay/gemini-4-hydrogen:xhigh",
 		AuthMetadata: authMeta,
-		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","input":[
 			{"role":"user","content":"hello"},
 			{"role":"assistant","content":"` + content1 + `"},
 			{"role":"user","content":"follow up"}
@@ -182,7 +182,7 @@ func TestACPResidentExecutionAndSessionReuse(t *testing.T) {
 	}
 	var body2 map[string]any
 	_ = json.Unmarshal(resp2.Payload, &body2)
-	if body2["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"] != content1 {
+	if body2["output"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"] != content1 {
 		t.Fatalf("expected %s reuse, got: %s", content1, resp2.Payload)
 	}
 
@@ -208,7 +208,7 @@ func TestACPExplicitSessionResumesWithoutHistory(t *testing.T) {
 	setTestConversationConfig(t)
 	useTempModelCache(t)
 	_, _, _, logPath := setupFakeACP(t)
-	req := Request{Payload: []byte(`{"messages":[{"role":"user","content":"remember this"}]}`)}
+	req := Request{Payload: []byte(`{"input":[{"role":"user","content":"remember this"}]}`)}
 	first, err := Execute(req)
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +219,7 @@ func TestACPExplicitSessionResumesWithoutHistory(t *testing.T) {
 	}
 	req.Headers = make(http.Header)
 	req.Headers.Set(ConversationHeader, id)
-	req.Payload = []byte(`{"messages":[{"role":"user","content":"/usage"}]}`)
+	req.Payload = []byte(`{"input":[{"role":"user","content":"/usage"}]}`)
 	second, err := Execute(req)
 	if err != nil || second.Headers.Get(ConversationHeader) != id {
 		t.Fatalf("could not resume the same session: %v", err)
@@ -246,7 +246,7 @@ func TestCountTokensIncludesEarlierMessagesOnResume(t *testing.T) {
 	id := conversationRef{NativeID: "sid", Home: SessionHome(originalHome), Managed: true}.clientID()
 	req := Request{AuthID: "owner", AuthMetadata: map[string]any{"home": originalHome}, Headers: make(http.Header)}
 	req.Headers.Set(ConversationHeader, id)
-	req.Payload = []byte(`{"messages":[{"role":"user","content":"` + strings.Repeat("x", 30000) +
+	req.Payload = []byte(`{"input":[{"role":"user","content":"` + strings.Repeat("x", 30000) +
 		`"},{"role":"assistant","content":"ok"},{"role":"user","content":"next"}]}`)
 	if n, err := CountTokens(req); err != nil || n < 7500 {
 		t.Fatalf("full transcript count = %d, err = %v", n, err)
@@ -562,10 +562,10 @@ func TestACPPlanSessionReuseSkipsHistoricalAttachmentFetch(t *testing.T) {
 	cfg := CurrentConfig()
 	opts := agyOptions{NativeModel: "gemini-4-hydrogen", ReasoningEffort: "xhigh"}
 
-	turn1Payload := []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
-		{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"https://expired.example.com/gone.png"}}]}
+	turn1Payload := []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","input":[
+		{"role":"user","content":[{"type":"text","text":"look"},{"type":"input_image","image_url":"https://expired.example.com/gone.png"}]}
 	]}`)
-	chat1, err := decodeChatRequest(turn1Payload)
+	chat1, err := decodeResponses(turn1Payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,8 +585,8 @@ func TestACPPlanSessionReuseSkipsHistoricalAttachmentFetch(t *testing.T) {
 
 	turn2Req := Request{
 		Model: "agy-relay/gemini-4-hydrogen:xhigh",
-		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
-			{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"https://expired.example.com/gone.png"}}]},
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","input":[
+			{"role":"user","content":[{"type":"text","text":"look"},{"type":"input_image","image_url":"https://expired.example.com/gone.png"}]},
 			{"role":"assistant","content":"saw it"},
 			{"role":"user","content":"follow up"}
 		]}`),
@@ -629,10 +629,10 @@ func TestACPFollowUpMediaFailureKeepsRetainedSessionAndWorkdirScope(t *testing.T
 		t.Fatal("expected convScope to isolate conversations across different workdirs")
 	}
 
-	turn1Payload := []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
-		{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"https://expired.example.com/gone.png"}}]}
+	turn1Payload := []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","input":[
+		{"role":"user","content":[{"type":"text","text":"look"},{"type":"input_image","image_url":"https://expired.example.com/gone.png"}]}
 	]}`)
-	chat1, err := decodeChatRequest(turn1Payload)
+	chat1, err := decodeResponses(turn1Payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -645,7 +645,7 @@ func TestACPFollowUpMediaFailureKeepsRetainedSessionAndWorkdirScope(t *testing.T
 	// Under cfgB (different workdir), lookup must miss.
 	turn2DifferentWorkdir := Request{
 		Model: "agy-relay/gemini-4-hydrogen:xhigh",
-		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","input":[
 			{"role":"user","content":"look"},
 			{"role":"assistant","content":"saw it"},
 			{"role":"user","content":"follow up"}
@@ -681,10 +681,10 @@ func TestACPFollowUpMediaFailureKeepsRetainedSessionAndWorkdirScope(t *testing.T
 
 	turn2Req := Request{
 		Model: "agy-relay/gemini-4-hydrogen:xhigh",
-		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","messages":[
-			{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"https://expired.example.com/gone.png"}}]},
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen:xhigh","input":[
+			{"role":"user","content":[{"type":"text","text":"look"},{"type":"input_image","image_url":"https://expired.example.com/gone.png"}]},
 			{"role":"assistant","content":"saw it"},
-			{"role":"user","content":[{"type":"text","text":"now this"},{"type":"image_url","image_url":{"url":"https://cdn.example.com/new.png"}}]}
+			{"role":"user","content":[{"type":"text","text":"now this"},{"type":"input_image","image_url":"https://cdn.example.com/new.png"}]}
 		]}`),
 	}
 	if _, err := planACP(turn2Req, opts, cfgA); err == nil {
@@ -807,7 +807,7 @@ func TestACPMaxPromptActionErrorReturns413AndRestoresSession(t *testing.T) {
 	blob := strings.Repeat("x", 30000)
 	fullReq := Request{
 		Model:   "agy-relay/gemini-4-hydrogen",
-		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen","messages":[{"role":"user","content":"` + blob + `"}]}`),
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen","input":[{"role":"user","content":"` + blob + `"}]}`),
 	}
 	_, err := planACP(fullReq, opts, cfg)
 	var pe *Error
@@ -830,7 +830,7 @@ func TestACPMaxPromptActionErrorReturns413AndRestoresSession(t *testing.T) {
 
 	followReq := Request{
 		Model:   "agy-relay/gemini-4-hydrogen",
-		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"` + blob + `"}]}`),
+		Payload: []byte(`{"model":"agy-relay/gemini-4-hydrogen","input":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"` + blob + `"}]}`),
 	}
 	_, err = planACP(followReq, opts, cfg)
 	if !errors.As(err, &pe) || pe.HTTPStatus != http.StatusRequestEntityTooLarge || pe.Code != CodeRequestScoped {

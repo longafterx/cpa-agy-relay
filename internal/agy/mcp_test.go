@@ -18,7 +18,8 @@ func TestOversizedMCPCatalogPreservesDescriptionsAndArguments(t *testing.T) {
 	for i := 0; i < 135; i++ {
 		f := map[string]any{"name": fmt.Sprintf("lookup_%d", i), "description": strings.Repeat("工具文字", 150),
 			"parameters": map[string]any{"type": "object", "properties": map[string]any{"description": map[string]any{"type": "string", "enum": []string{"preserve this"}}}, "required": []string{"description"}}}
-		raw, _ := json.Marshal(map[string]any{"type": "function", "function": f})
+		f["type"] = "function"
+		raw, _ := json.Marshal(f)
 		specs = append(specs, raw)
 	}
 	c, err := makeMCPCatalog(specs)
@@ -146,10 +147,10 @@ func ExerciseMCPRoundTrip(t *testing.T, checkAccount func([]byte)) {
 	cfg.RequestTimeout = "12s"
 	opts := agyOptions{HasTools: true}
 	req := Request{AuthID: "account", Headers: http.Header{}}
-	chat := chatCompletionRequest{Messages: []chatMessage{{Role: "user", Content: json.RawMessage(`"lookup"`)}}, Tools: []json.RawMessage{json.RawMessage(`{"type":"function","function":{"name":"lookup","description":"private_schema_marker","parameters":{"type":"object"}}}`)}}
+	chat := turnRequest{Messages: []chatMessage{{Role: "user", Content: json.RawMessage(`"lookup"`)}}, Tools: []json.RawMessage{json.RawMessage(`{"type":"function","name":"lookup","description":"private_schema_marker","parameters":{"type":"object"}}`)}}
 	do := func() (agyResult, error) {
 		request := req
-		payload, err := json.Marshal(chat)
+		payload, err := marshalTestTurn(chat)
 		if err != nil {
 			return agyResult{}, err
 		}
@@ -170,7 +171,7 @@ func ExerciseMCPRoundTrip(t *testing.T, checkAccount func([]byte)) {
 		if len(result.toolCalls) != 1 || result.toolCalls[0].Function.Name != "lookup" {
 			t.Fatalf("missing native call: %+v", result)
 		}
-		raw, _ := makeChatCompletion("test", []string{"lookup"}, result)
+		raw, _ := makeResponse(Request{Model: "test"}, result)
 		if !strings.Contains(string(raw), result.toolCalls[0].ID) {
 			t.Fatalf("call ID changed in output: %s", raw)
 		}
@@ -224,8 +225,8 @@ func ExerciseMCPRoundTrip(t *testing.T, checkAccount func([]byte)) {
 		t.Fatalf("final response %+v", result)
 	}
 	// Text resembling the legacy contract remains plain text in MCP mode.
-	raw, err := makeChatCompletion("test", []string{"lookup"}, agyResult{nativeMCP: true, Response: "```tool_calls\n[{\"name\":\"lookup\"}]\n```"})
-	if err != nil || !strings.Contains(string(raw), `"finish_reason":"stop"`) {
+	raw, err := makeResponse(Request{Model: "test"}, agyResult{nativeMCP: true, Response: "```tool_calls\n[{\"name\":\"lookup\"}]\n```"})
+	if err != nil || !strings.Contains(string(raw), `"type":"output_text"`) {
 		t.Fatalf("legacy parser invoked: %s", raw)
 	}
 }
@@ -257,7 +258,7 @@ func TestMCPClientIsolationAndCancellation(t *testing.T) {
 	}
 	cfg.ACPToolTransport = "mcp"
 	opts := agyOptions{HasTools: true}
-	req := Request{AuthID: "account", Payload: []byte(`{"messages":[{"role":"user","content":"lookup"}],"tools":[{"type":"function","function":{"name":"lookup","description":"private_schema_marker"}}]}`)}
+	req := Request{AuthID: "account", Payload: []byte(`{"input":[{"role":"user","content":"lookup"}],"tools":[{"type":"function","name":"lookup","description":"private_schema_marker"}]}`)}
 	first := req
 	first.Headers = http.Header{"Authorization": {"Bearer test-client-one"}}
 	second := req
@@ -302,18 +303,24 @@ func TestMCPClientIsolationAndCancellation(t *testing.T) {
 }
 
 func TestMCPToolChoice(t *testing.T) {
-	tool := json.RawMessage(`{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}`)
+	tool := json.RawMessage(`{"type":"function","name":"f","parameters":{"type":"object"}}`)
 	tests := []struct {
 		choice         any
 		size           int
 		required, fail bool
 	}{
 		{"none", 0, false, false}, {"required", 1, true, false}, {"auto", 1, false, false},
-		{map[string]any{"type": "function", "function": map[string]any{"name": "f"}}, 1, true, false},
-		{map[string]any{"type": "function", "function": map[string]any{"name": "unknown"}}, 0, false, true},
+		{map[string]any{"type": "function", "name": "f"}, 1, true, false},
+		{map[string]any{"type": "function", "name": "unknown"}, 0, false, true},
 	}
 	for _, tc := range tests {
-		c, required, err := requestedMCPCatalog(&chatCompletionRequest{Tools: []json.RawMessage{tool}, ToolChoice: tc.choice})
+		req := fallbackRequest(t, []json.RawMessage{tool}, tc.choice)
+		turn, err := decodeResponses(req.Payload)
+		var c mcpCatalog
+		if err == nil {
+			c, err = makeMCPCatalog(turn.Tools)
+		}
+		required := turn.requiredTool
 		if (err != nil) != tc.fail || len(c.tools) != tc.size || required != tc.required {
 			t.Errorf("%v => %d, %v, %v", tc.choice, len(c.tools), required, err)
 		}

@@ -180,7 +180,7 @@ func acpImageBlock(ref string) (acpPromptBlock, error) {
 	}
 }
 
-func buildACPBlocks(chatReq chatCompletionRequest, opts agyOptions, cfg Config) ([]acpPromptBlock, []string, error) {
+func buildACPBlocks(chatReq turnRequest, opts agyOptions, cfg Config) ([]acpPromptBlock, []string, error) {
 	var attachments []acpPromptBlock
 	prompt, err := buildChatPromptWithAttachments(chatReq, opts.ConversationID, cfg.Workdir, &attachments)
 	if err != nil {
@@ -202,178 +202,134 @@ func executeNonStreamACP(req Request, cfg Config, opts agyOptions) (agyResult, e
 	}
 	defer plan.release()
 
+	var result agyResult
 	if plan.nativeCatalog != nil {
-		return plan.executeNativeMCP(context.Background(), req, nil)
+		result, err = plan.executeNativeMCP(context.Background(), req, nil)
+		if err == nil {
+			err = plan.chatReq.validateAnswer(result)
+		}
+	} else {
+		var conv *acpConv
+		result, conv, err = runACP(context.Background(), plan, nil, nil, nil)
+		if err == nil {
+			err = plan.finishPrompt(conv, &result)
+		}
 	}
-	result, conv, err := runACP(context.Background(), plan, nil, nil, nil)
 	if err != nil {
-		return agyResult{}, err
+		plan.cancelCalls(req, result)
 	}
-	calls, err := plan.finishPrompt(conv, result.Response, true)
-	if err != nil {
-		return agyResult{}, err
-	}
-	result.toolCalls = calls
-	return result, nil
+	return result, err
 }
 
-// executeStreamACP feeds ACP agent_message_chunk updates into the shared SSE stream.
+func (p *acpPlan) cancelCalls(req Request, result agyResult) {
+	for _, call := range result.toolCalls {
+		mcpTurns.cancelCall(call.ID, mcpScope(req, p.cfg, p.opts))
+	}
+}
+
 func executeStreamACP(req Request, cfg Config, opts agyOptions) {
-	streamID := req.StreamID
 	plan, err := planACP(req, opts, cfg)
 	if err != nil {
-		req.output.Close(streamID, err)
+		req.output.Close(req.StreamID, err)
 		return
 	}
 	defer plan.release()
-	if plan.nativeCatalog != nil {
-		out := newChatStream(req, "")
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		out.startKeepalive(streamKeepaliveInterval(cfg), func(error) { cancel() })
-		result, err := plan.executeNativeMCP(ctx, req, func(text string) error { return out.emit(map[string]any{"content": text}, nil, nil) })
-		out.stopKeepalive()
-		if err == nil {
-			err = out.keepaliveFailure()
-		}
-		if err != nil {
-			out.closeError(err)
-			return
-		}
-		if len(result.toolCalls) == 0 && strings.TrimSpace(result.Response) == "" {
-			out.closeError(emptyResponseError())
-			return
-		}
-		out.setConversationID(signedSessionID(cfg, req, result.ConversationID))
-		if err := finishACPStream(out, result.toolCalls, req, result.Usage); err != nil {
-			for _, call := range result.toolCalls {
-				mcpTurns.cancelCall(call.ID, mcpScope(req, cfg, opts))
-			}
-			out.closeError(err)
-		}
-		return
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := newResponseStream(req, "")
+	start := func() { out.startKeepalive(streamKeepaliveInterval(cfg), func(error) { cancel() }) }
+	var result agyResult
+	var conv *acpConv
+	chat := plan.chatReq
+	var onText func(string) error
+	if !chat.jsonOutput && chat.maxOutput == 0 && !chat.requiredTool {
+		onText = out.text
 	}
-	out := newChatStream(req, "")
-	defer out.stopKeepalive()
-	keepaliveInterval := streamKeepaliveInterval(cfg)
-	var streamed strings.Builder
-	emittedLen := 0
-	isToolCallStream := false
-	toolDecisionPending := opts.HasTools
-	onDelta := func(delta string) error {
-		streamed.WriteString(delta)
-		if toolDecisionPending {
-			switch toolcall.ClassifyPrefix(streamed.String()) {
-			case toolcall.PrefixMatch:
-				isToolCallStream = true
-				toolDecisionPending = false
-			case toolcall.PrefixNone:
-				toolDecisionPending = false
-			}
+	if plan.nativeCatalog != nil {
+		start()
+		result, err = plan.executeNativeMCP(ctx, req, onText)
+		if err == nil {
+			err = plan.chatReq.validateAnswer(result)
 		}
-		if isToolCallStream || toolDecisionPending || plan.chatReq.requiredTool {
+	} else {
+		if len(chat.Tools) > 0 && onText != nil {
+			// Forward ordinary text immediately. Once a possible tool payload starts,
+			// hold that suffix until the complete response can be classified.
+			onText = promptTextDeltas(out.text)
+		}
+		result, conv, err = runACP(ctx, plan, onText, start, func() bool { return !out.hasSent() })
+		if err == nil {
+			err = plan.finishPrompt(conv, &result)
+		}
+	}
+	out.stopKeepalive()
+	if sendErr := out.keepaliveFailure(); sendErr != nil {
+		err = sendErr
+	}
+	if err == nil {
+		result.ConversationID = signedSessionID(cfg, req, result.ConversationID)
+		err = out.finish(result)
+	}
+	if err != nil {
+		plan.cancelCalls(req, result)
+		out.closeError(err)
+	}
+}
+
+func promptTextDeltas(send func(string) error) func(string) error {
+	var pending string
+	var decided, hold bool
+	const fence = "```tool_calls"
+	return func(delta string) error {
+		if hold {
 			return nil
 		}
-		pending := streamed.String()[emittedLen:]
-		emittedLen = streamed.Len()
-		return out.emit(map[string]any{"content": pending}, nil, nil)
-	}
-
-	acpCtx, acpCancel := context.WithCancel(context.Background())
-	defer acpCancel()
-	result, conv, err := runACP(
-		acpCtx,
-		plan,
-		onDelta,
-		func() { out.startKeepalive(keepaliveInterval, func(error) { acpCancel() }) },
-		func() bool { return !out.hasSent() },
-	)
-	out.stopKeepalive()
-	if kErr := out.keepaliveFailure(); kErr != nil {
-		if conv != nil {
-			safeGo("closeConv", func() { conv.client.closeSession(conv.sessionID) })
+		pending += delta
+		if !decided {
+			switch toolcall.ClassifyPrefix(pending) {
+			case toolcall.PrefixMatch:
+				hold = true
+				return nil
+			case toolcall.PrefixPending:
+				return nil
+			}
+			decided = true
 		}
-		out.closeError(kErr)
-		return
-	}
-	if err != nil {
-		out.closeError(err)
-		return
-	}
-
-	out.setConversationID(signedSessionID(cfg, req, result.ConversationID))
-	fullResponse := nonEmpty(result.Response, streamed.String())
-	toolCalls, err := plan.finishPrompt(conv, fullResponse, opts.HasTools)
-	if err != nil {
-		out.closeError(err)
-		return
-	}
-	isToolCall := len(toolCalls) > 0
-	if !isToolCall && strings.TrimSpace(fullResponse) == "" {
-		out.closeError(emptyResponseError())
-		return
-	}
-	if !isToolCall && streamed.Len() > emittedLen {
-		if err := out.emit(map[string]any{"content": streamed.String()[emittedLen:]}, nil, nil); err != nil {
-			out.closeError(err)
-			return
+		if i := strings.Index(pending, fence); i >= 0 {
+			hold = true
+			return send(pending[:i])
 		}
-	}
-	if err := finishACPStream(out, toolCalls, req, result.Usage); err != nil {
-		out.closeError(err)
-	}
-}
-
-// Preserve native tool_choice guarantees when a catalog travels in the prompt.
-func (p *acpPlan) finishPrompt(conv *acpConv, response string, acceptCalls bool) ([]toolcall.Call, error) {
-	if !acceptCalls {
-		p.retainConv(conv, response, nil, false)
-		return nil, nil
-	}
-	names := toolcall.NamesFromSpecs(p.chatReq.Tools)
-	calls, ok := toolcall.Parse(response, names, len(names) > 0)
-	if p.usesPromptFallback() {
-		var err error
-		if !ok && p.chatReq.requiredTool {
-			err = NewError(CodeRequestScoped, "agy completed without the required tool call", 502)
-		}
-		for _, call := range calls {
-			if !slices.Contains(names, call.Function.Name) {
-				err = NewError(CodeRequestScoped, "agy returned an undeclared tool call", 502)
-				break
+		n := len(pending)
+		for i := 1; i < len(fence) && i <= len(pending); i++ {
+			if strings.HasSuffix(pending, fence[:i]) {
+				n = len(pending) - i
 			}
 		}
-		if err != nil {
-			conv.client.closeSession(conv.sessionID)
-			return nil, err
-		}
+		text := pending[:n]
+		pending = pending[n:]
+		return send(text)
 	}
-	p.retainConv(conv, response, calls, ok)
-	return calls, nil
 }
 
-func finishACPStream(out *chatStream, calls []toolcall.Call, req Request, usage agyUsage) error {
-	finish := "stop"
-	if len(calls) > 0 {
-		// The stream identifies the first call with index 0 as well.
-		deltas := make([]map[string]any, 0, len(calls))
-		for i, c := range calls {
-			deltas = append(deltas, map[string]any{"index": i, "id": c.ID, "type": c.Type, "function": c.Function})
-		}
-		if err := out.emit(map[string]any{"tool_calls": deltas}, nil, nil); err != nil {
-			return err
-		}
-		finish = "tool_calls"
+func (p *acpPlan) finishPrompt(conv *acpConv, r *agyResult) error {
+	names := toolcall.NamesFromSpecs(p.chatReq.Tools)
+	if len(names) > 0 && !r.incomplete {
+		r.toolCalls, _ = toolcall.Parse(r.Response, names, true)
 	}
-	if err := out.emit(map[string]any{}, &finish, nil); err != nil {
+	err := p.chatReq.validateAnswer(*r)
+	for _, call := range r.toolCalls {
+		if !slices.Contains(names, call.Function.Name) {
+			err = NewError(CodeRequestScoped, "agy returned an undeclared tool call", 502)
+			break
+		}
+	}
+	if err != nil {
+		if conv != nil {
+			conv.client.closeSession(conv.sessionID)
+		}
 		return err
 	}
-	if streamWantsUsage(req) {
-		if err := out.emit(map[string]any{}, nil, openAIUsage(usage)); err != nil {
-			return err
-		}
-	}
-	out.finish()
+	p.retainConv(conv, r.visibleText(), r.toolCalls, len(r.toolCalls) > 0)
 	return nil
 }
 

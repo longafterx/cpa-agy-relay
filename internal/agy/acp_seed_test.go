@@ -43,10 +43,10 @@ func TestSeededACPFullAndFollowUp(t *testing.T) {
 	cfg, _, _, promptLog := setupFakeACP(t)
 	opts := agyOptions{NativeModel: "gemini-4-hydrogen"}
 	msg := strings.Repeat("参考信息\n", 30000) + "最后一个标记"
-	body := chatCompletionRequest{Messages: []chatMessage{{Role: "user", Content: mustRawText(t, msg)}}}
+	body := turnRequest{Messages: []chatMessage{{Role: "user", Content: mustRawText(t, msg)}}}
 	var lastSID string
 	for round := 0; round < 2; round++ {
-		raw, err := json.Marshal(body)
+		raw, err := marshalTestTurn(body)
 		if err != nil {
 			t.Fatal(err)
 		}

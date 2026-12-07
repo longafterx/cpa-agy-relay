@@ -2,7 +2,11 @@
 
 [返回图文安装指南](../README.zh-CN.md)
 
-客户端可以沿用 CPA 的 `/v1/chat/completions`、`/v1/responses` 或 `/v1/messages` 接口。CPA 把请求转换成插件使用的 Chat Completions 格式，选择一个已启用的 `agy-relay` 账号，再由 `agy` 使用该账号向 Google 发起请求。
+客户端可以沿用 CPA 的 `/v1/chat/completions`、`/v1/responses` 或 `/v1/messages` 接口。CPA 将 Responses 请求直接交给插件，并用内置转换器接入 Chat Completions、Claude Messages 和 Gemini 客户端。插件向 CPA 声明 `responses` 和 `codex` 两个格式名，共用一套 Responses 编解码。
+
+插件保留输入项的顺序、指令、助手消息的 `phase`、函数和自定义工具、命名空间及客户端工具搜索。回传结果时沿用原来的 `call_id`。流式响应成功以 `response.completed` 结束，agy 报告达到 token 上限时以 `response.incomplete` 结束。
+
+续聊可以传完整历史或插件签发的 `conversation_id`。插件支持前台无状态生成。`previous_response_id`、仅含加密内容的推理历史及 OpenAI 托管的 `web_search`、`file_search` 会返回请求错误。默认声明托管工具的客户端需要为此提供方关闭相应工具。指定 JSON 输出格式时，插件会提示 agy 并校验结果。指定输出 token 上限时，插件会提示 agy 并检查返回的用量。这两种情况下流式文本可能要等到本轮结束才发出。
 
 模型请求统一通过 ACP（Agent Client Protocol）发送。普通请求可以复用常驻的 `agy acp` 进程，长提示词在同一个会话中分段发送。默认通过 MCP 向 `agy` 提供客户端工具。完整目录超过 54,000 字节时，该请求改用提示词传递原始工具定义。工具由客户端执行。
 
@@ -281,7 +285,7 @@ AgyRelay 通过官方 CLI 的 ACP 接口发送请求。Google 登录、账号会
 
 源码构建需要 Go 1.23 或更高版本、Make 和 C 编译器。用 `make package` 可以在 `dist/` 下生成 ZIP 安装包和 SHA-256 校验文件。发布工作流覆盖 Linux、macOS、Windows 的 amd64 和 arm64，插件已在 CPA v8.0.72 上测试。
 
-插件本身不依赖第三方 Go 包。在仓库根目录运行以下命令即可验证本地构建。
+构建插件时，Go 会下载锁定版本的 JSON Schema 校验库。在仓库根目录运行以下命令即可验证本地构建。
 
 ```bash
 make test

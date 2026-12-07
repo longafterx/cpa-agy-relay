@@ -13,7 +13,7 @@ func TestExecutorQuotaAppliesToGenerationOnly(t *testing.T) {
 	previous := CurrentConfig()
 	t.Cleanup(func() { SetConfig(previous) })
 
-	req := Request{Payload: []byte(`{"messages":[{"role":"user","content":"` + strings.Repeat("x", 8000) + `"}]}`)}
+	req := Request{Payload: []byte(`{"input":[{"role":"user","content":"` + strings.Repeat("x", 8000) + `"}]}`)}
 	req.Model = ProviderID + "/claude-sonnet-4-6"
 	req.StreamID = "quota-test"
 	limits := fixtureLimits(t)

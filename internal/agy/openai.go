@@ -1,35 +1,17 @@
 package agy
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
-type chatCompletionRequest struct {
-	Model         string            `json:"model"`
-	Messages      []chatMessage     `json:"messages"`
-	Tools         []json.RawMessage `json:"tools,omitempty"`
-	ToolChoice    any               `json:"tool_choice,omitempty"`
-	Stream        bool              `json:"stream"`
-	StreamOptions struct {
-		IncludeUsage bool `json:"include_usage"`
-	} `json:"stream_options"`
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
-	conversationFields
-	nativeTools   bool
-	requiredTool  bool
-	ReplaySummary string `json:"agy_replay_summary,omitempty"`
-}
-
 type chatMessage struct {
+	Phase      string          `json:"phase,omitempty"`
 	Role       string          `json:"role"`
 	Name       string          `json:"name,omitempty"`
 	Content    json.RawMessage `json:"content"`
@@ -37,21 +19,7 @@ type chatMessage struct {
 	ToolCalls  json.RawMessage `json:"tool_calls,omitempty"`
 }
 
-func decodeChatRequest(raw []byte) (chatCompletionRequest, error) {
-	var req chatCompletionRequest
-	if len(raw) == 0 {
-		return req, NewError(CodeRequestScoped, "chat-completions payload is empty", http.StatusBadRequest)
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return req, NewError(CodeRequestScoped, "invalid chat-completions JSON: "+err.Error(), http.StatusBadRequest)
-	}
-	if len(req.Messages) == 0 {
-		return req, NewError(CodeRequestScoped, "messages must contain at least one message", http.StatusBadRequest)
-	}
-	return req, nil
-}
-
-func addHandoffContext(req *chatCompletionRequest) error {
+func addHandoffContext(req *turnRequest) error {
 	if summary := strings.TrimSpace(req.ReplaySummary); summary != "" {
 		content, _ := json.Marshal("Summary of the prior conversation:\n" + summary)
 		req.Messages = append([]chatMessage{{Role: "user", Content: content}}, req.Messages...)
@@ -67,13 +35,13 @@ func addHandoffContext(req *chatCompletionRequest) error {
 
 const bridgeReadPolicy = "You have no filesystem, shell, network, or editor tools for this request: do not read files, run commands, or inspect the environment. Answer from the conversation text alone, and never leave the reply empty.\n\n"
 
-func buildChatPrompt(req chatCompletionRequest, convID, workdir string) (string, error) {
+func buildChatPrompt(req turnRequest, convID, workdir string) (string, error) {
 	return buildChatPromptWithAttachments(req, convID, workdir, nil)
 }
 
 // buildChatPromptWithAttachments renders the forwarded prompt and, when attachments
 // is non-nil (ACP mode), encodes image/audio/video/file blocks into *attachments.
-func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir string, attachments *[]acpPromptBlock) (string, error) {
+func buildChatPromptWithAttachments(req turnRequest, convID, workdir string, attachments *[]acpPromptBlock) (string, error) {
 	messages := req.Messages
 	if convID != "" {
 		// When resuming an existing conversation, only include messages after the last
@@ -91,7 +59,7 @@ func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir s
 	}
 
 	// For a single user message in a resumed conversation without tools, pass the content directly.
-	if convID != "" && !req.nativeTools && len(messages) == 1 && (strings.TrimSpace(messages[0].Role) == "" || strings.EqualFold(strings.TrimSpace(messages[0].Role), "user")) && len(req.Tools) == 0 && messages[0].ToolCallID == "" && len(messages[0].ToolCalls) == 0 {
+	if convID != "" && req.directive() == "" && !req.nativeTools && len(messages) == 1 && (strings.TrimSpace(messages[0].Role) == "" || strings.EqualFold(strings.TrimSpace(messages[0].Role), "user")) && len(req.Tools) == 0 && messages[0].ToolCallID == "" && len(messages[0].ToolCalls) == 0 {
 		content, err := messageContent(messages[0].Content, workdir, attachments)
 		if err != nil {
 			return "", NewError(CodeRequestScoped, fmt.Sprintf("message: %v", err), http.StatusBadRequest)
@@ -103,8 +71,9 @@ func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir s
 	}
 
 	var b strings.Builder
+	b.WriteString(req.directive())
 	if convID == "" {
-		b.WriteString("You are answering a request forwarded through an OpenAI-compatible chat-completions bridge to the official Antigravity CLI.\n")
+		b.WriteString("You are answering a request forwarded through an OpenAI Responses bridge to the official Antigravity CLI.\n")
 		b.WriteString("Follow the system and developer instructions in the conversation below, then answer the latest user request. Return only the assistant response.\n")
 		if !req.nativeTools {
 			b.WriteString(bridgeReadPolicy)
@@ -135,6 +104,9 @@ func buildChatPromptWithAttachments(req chatCompletionRequest, convID, workdir s
 		b.WriteString(fmt.Sprintf("%d", i+1))
 		b.WriteString(" role=")
 		b.WriteString(role)
+		if msg.Phase != "" {
+			b.WriteString(" phase=" + msg.Phase)
+		}
 		if msg.Name != "" {
 			b.WriteString(" name=")
 			b.WriteString(msg.Name)
@@ -213,6 +185,8 @@ func messageContent(raw json.RawMessage, workdir string, attachments *[]acpPromp
 			imgURL := ""
 			if imgMap, ok := block["image_url"].(map[string]any); ok {
 				imgURL, _ = imgMap["url"].(string)
+			} else if url, ok := block["image_url"].(string); ok {
+				imgURL = url
 			} else if srcMap, ok := block["source"].(map[string]any); ok {
 				if b64Data, ok := srcMap["data"].(string); ok {
 					mediaType, _ := srcMap["media_type"].(string)
@@ -225,7 +199,10 @@ func messageContent(raw json.RawMessage, workdir string, attachments *[]acpPromp
 				imgURL = strURL
 			}
 
-			if imgURL != "" {
+			if imgURL == "" {
+				releaseAndClearAttachments(attachments)
+				return "", fmt.Errorf("an image requires an image URL or inline data")
+			} else {
 				if attachments != nil {
 					imgBlock, err := acpImageBlock(imgURL)
 					if err != nil {
@@ -252,10 +229,12 @@ func messageContent(raw json.RawMessage, workdir string, attachments *[]acpPromp
 			}
 			*attachments = append(*attachments, link)
 			parts = append(parts, fmt.Sprintf("[Attached %s]", label))
+		case "refusal":
+			text, _ := block["refusal"].(string)
+			parts = append(parts, text)
 		default:
-			if text, ok := block["text"].(string); ok && text != "" {
-				parts = append(parts, text)
-			}
+			releaseAndClearAttachments(attachments)
+			return "", fmt.Errorf("unsupported content part %q", kind)
 		}
 	}
 	return strings.Join(parts, "\n"), nil
@@ -300,85 +279,9 @@ func estimateTokens(text string) int {
 	return (n + 3) / 4
 }
 
-func makeChatCompletion(requestedModel string, declared []string, result agyResult) ([]byte, error) {
-	model := displayModel(requestedModel)
-	toolCalls := result.toolCalls
-	isToolCall := len(toolCalls) > 0
-	if !result.nativeMCP && !isToolCall {
-		toolCalls, isToolCall = toolcall.Parse(result.Response, declared, len(declared) > 0)
-	}
-	if !isToolCall && strings.TrimSpace(result.Response) == "" {
-		return nil, emptyResponseError()
-	}
-
-	var message map[string]any
-	var finishReason string
-	if isToolCall {
-		finishReason = "tool_calls"
-		message = map[string]any{
-			"role":       "assistant",
-			"content":    nil,
-			"tool_calls": toolCalls,
-		}
-		if result.nativeMCP && result.Response != "" {
-			message["content"] = result.Response
-		}
-	} else {
-		finishReason = "stop"
-		message = map[string]any{
-			"role":    "assistant",
-			"content": result.Response,
-		}
-	}
-
-	payload := map[string]any{
-		"id":      newCompletionID(),
-		"object":  "chat.completion",
-		"created": time.Now().Unix(),
-		"model":   model,
-		"choices": []any{map[string]any{
-			"index":         0,
-			"message":       message,
-			"finish_reason": finishReason,
-		}},
-		"usage": openAIUsage(result.Usage),
-	}
-	if result.ConversationID != "" {
-		payload["conversation_id"] = result.ConversationID
-	}
-	return json.Marshal(payload)
-}
-
-func openAIUsage(usage agyUsage) map[string]any {
-	total := usage.TotalTokens
-	if total == 0 {
-		total = usage.InputTokens + usage.OutputTokens
-	}
-	out := map[string]any{
-		"prompt_tokens":     usage.InputTokens,
-		"completion_tokens": usage.OutputTokens,
-		"total_tokens":      total,
-	}
-	if usage.ThinkingTokens > 0 {
-		out["completion_tokens_details"] = map[string]any{"reasoning_tokens": usage.ThinkingTokens}
-	}
-	if usage.CacheReadTokens > 0 {
-		out["prompt_tokens_details"] = map[string]any{"cached_tokens": usage.CacheReadTokens}
-	}
-	return out
-}
-
 func displayModel(model string) string {
 	if strings.TrimSpace(model) == "" {
 		return ProviderID + "/default"
 	}
 	return model
-}
-
-func newCompletionID() string {
-	buf := make([]byte, 12)
-	if _, err := rand.Read(buf); err == nil {
-		return "chatcmpl-agy-" + hex.EncodeToString(buf)
-	}
-	return fmt.Sprintf("chatcmpl-agy-%d", time.Now().UnixNano())
 }

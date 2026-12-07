@@ -31,28 +31,13 @@ type toolCallCandidate struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-// DeclaredNames lists the function names advertised in a Chat Completions request.
-func DeclaredNames(payload []byte) []string {
-	var req struct {
-		Tools []json.RawMessage `json:"tools"`
-	}
-	if err := json.Unmarshal(payload, &req); err != nil {
-		return nil
-	}
-	return NamesFromSpecs(req.Tools)
-}
-
 // NamesFromSpecs extracts the advertised function names from tools[].
 func NamesFromSpecs(tools []json.RawMessage) []string {
 	names := make([]string, 0, len(tools))
 	for _, raw := range tools {
-		var tool struct {
-			Function struct {
-				Name string `json:"name"`
-			} `json:"function"`
-		}
-		if err := json.Unmarshal(raw, &tool); err == nil && strings.TrimSpace(tool.Function.Name) != "" {
-			names = append(names, tool.Function.Name)
+		var tool struct{ Name string }
+		if err := json.Unmarshal(raw, &tool); err == nil && strings.TrimSpace(tool.Name) != "" {
+			names = append(names, tool.Name)
 		}
 	}
 	return names

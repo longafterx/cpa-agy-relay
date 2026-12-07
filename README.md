@@ -6,7 +6,11 @@ AgyRelay connects CLIProxyAPI (CPA) to Google Antigravity through the official `
 
 AgyRelay sends every model request through ACP. The plugin reuses an `agy acp` process for ordinary requests and sends long prompts in parts within the same session. By default, AgyRelay exposes client tools through MCP. If the complete catalog exceeds 54,000 bytes, it sends the original tool definitions in the prompt for that request.
 
-CPA accepts requests on `/v1/chat/completions`, `/v1/responses` and `/v1/messages` and translates them to Chat Completions for the plugin. Each enabled `agy-relay` credential provides access to its signed-in account home. The official CLI handles Google sign-in and upstream requests.
+CPA forwards `/v1/responses` requests to AgyRelay in OpenAI Responses format. Its built-in translators also let Chat Completions, Claude Messages and Gemini clients use the same executor. Each enabled `agy-relay` credential provides access to its signed-in account home. The official CLI handles Google sign-in and upstream requests.
+
+The executor advertises CPA’s `responses` and `codex` format names for the same Responses codec. It accepts ordered input items, assistant phases, instructions, client function and custom tools, namespaces and client-executed tool search. Send tool results with the original `call_id`. Streams end with `response.completed` on success and `response.incomplete` when agy reports its token limit.
+
+Use full input history or the signed `conversation_id` to continue. AgyRelay supports foreground, stateless generation. Stored Responses (`previous_response_id`), opaque reasoning replay and OpenAI-hosted tools such as `web_search` and `file_search` return a request error. A client that includes a hosted tool by default must disable it for this provider. JSON output constraints are passed to agy and checked locally. For a requested output-token cap, the relay prompts agy and checks the returned usage. These constraints can delay streamed text until the turn finishes.
 
 AgyRelay is an independently maintained derivative of [CLIProxy Antigravity](https://github.com/adeebahmad01/cliproxy-antigravity). It retains the upstream Git history, MIT license and third-party notices.
 
@@ -348,7 +352,7 @@ When agy calls a tool, CPA returns a client tool call with a unique ID. Send the
 
 Run `make test` for the relay and two-request round-trip tests.
 
-No third-party Go dependencies are required for the plugin itself.
+Go downloads the pinned JSON Schema validator when building the plugin.
 
 ## Contributing
 

@@ -13,14 +13,14 @@ import (
 
 func fallbackTool(name, description string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(
-		`{"type":"function","function":{"name":%q,"description":%q,"strict":true,"parameters":{"type":"object","properties":{"ticket":{"type":"integer","description":"keep this field description","enum":[9007199254740993]}},"required":["ticket"]}}}`,
+		`{"type":"function","name":%q,"description":%q,"strict":true,"parameters":{"type":"object","properties":{"ticket":{"type":"integer","description":"keep this field description","enum":[9007199254740993]}},"required":["ticket"]}}`,
 		name, description,
 	))
 }
 
 func fallbackRequest(t *testing.T, tools []json.RawMessage, choice any) Request {
 	t.Helper()
-	body, err := json.Marshal(chatCompletionRequest{
+	body, err := marshalTestTurn(turnRequest{
 		Messages: []chatMessage{{Role: "user", Content: json.RawMessage(`"use the lookup tool"`)}},
 		Tools:    tools, ToolChoice: choice,
 	})
@@ -67,7 +67,7 @@ func TestMCPFullCatalogBudgetBoundary(t *testing.T) {
 
 func TestMCPSchemaAloneExceedsBudget(t *testing.T) {
 	spec := json.RawMessage(fmt.Sprintf(
-		`{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"ticket":{"enum":[%q]}}}}}`,
+		`{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"ticket":{"enum":[%q]}}}}`,
 		strings.Repeat("x", mcpCatalogBytes),
 	))
 	cfg := DefaultConfig()
@@ -126,7 +126,7 @@ func TestMCPOversizedRequestDeliversOriginalTools(t *testing.T) {
 			}
 			wire.Write(response.Payload)
 		}
-		for _, want := range []string{`"finish_reason":"tool_calls"`, `"name":"namespace.lookup"`} {
+		for _, want := range []string{`"type":"function_call"`, `"name":"namespace.lookup"`} {
 			if !strings.Contains(wire.String(), want) {
 				t.Fatalf("stream=%t: missing %s in %s", stream, want, wire.String())
 			}
@@ -171,7 +171,7 @@ func TestMCPOversizedCatalogHonorsToolChoice(t *testing.T) {
 		fallbackTool("small", "only when selected"),
 	}
 	named := func(name string) any {
-		return map[string]any{"type": "function", "function": map[string]string{"name": name}}
+		return map[string]any{"type": "function", "name": name}
 	}
 	opts := agyOptions{HasTools: true}
 	for _, choice := range []any{"none", named("small")} {
@@ -241,14 +241,14 @@ fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, err := decodeChatRequest(req.Payload)
+	chat, err := decodeResponses(req.Payload)
 	if err != nil {
 		t.Fatal(err)
 	}
 	chat.Tools = append(chat.Tools, fallbackTool("large", strings.Repeat("x", mcpCatalogBytes)))
 	resultMsg := chatMessage{Role: "tool", ToolCallID: callID, Content: json.RawMessage(`"already ran lookup"`)}
 	chat.Messages = append(chat.Messages, chatMessage{Role: "assistant", ToolCalls: calls}, resultMsg)
-	req.Payload, err = json.Marshal(chat)
+	req.Payload, err = marshalTestTurn(chat)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ fi
 		chatMessage{Role: "assistant", Content: mustRawText(t, result.Response)},
 		chatMessage{Role: "user", Content: mustRawText(t, "next question")},
 	)
-	req.Payload, err = json.Marshal(chat)
+	req.Payload, err = marshalTestTurn(chat)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ fi
 	}
 
 	chat.Tools = chat.Tools[:1]
-	req.Payload, err = json.Marshal(chat)
+	req.Payload, err = marshalTestTurn(chat)
 	if err != nil {
 		t.Fatal(err)
 	}

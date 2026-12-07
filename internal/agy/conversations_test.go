@@ -25,7 +25,7 @@ func TestPrepareExecutionPinsOrReplaysConversation(t *testing.T) {
 		Model:        "agy-relay/default",
 		AuthID:       "alice@example.invalid.json",
 		AuthMetadata: map[string]any{"home": owner},
-		Payload: []byte(`{"conversation_id":"` + id + `","messages":[
+		Payload: []byte(`{"conversation_id":"` + id + `","input":[
 			{"role":"user","content":"Earlier question"},
 			{"role":"assistant","content":"Earlier answer"},
 			{"role":"user","content":"Next turn"}
@@ -56,11 +56,11 @@ func TestPrepareExecutionPinsOrReplaysConversation(t *testing.T) {
 		t.Fatalf("executor must not hand off to the original home: %v", err)
 	}
 	req.AuthMetadata["home"] = alternate
-	req.Payload = []byte(`{"conversation_id":"` + id + `","messages":[{"role":"user","content":"Next turn"}]}`)
+	req.Payload = []byte(`{"conversation_id":"` + id + `","input":[{"role":"user","content":"Next turn"}]}`)
 	if _, err := prepareExecution(req); AsError(err).HTTPStatus != http.StatusBadRequest {
 		t.Fatalf("handoff without past context must fail: %v", err)
 	}
-	req.Payload = []byte(`{"conversation_id":"` + id + `","agy_replay_summary":"Prior chat summary","messages":[{"role":"user","content":"Next turn"}]}`)
+	req.Payload = []byte(`{"conversation_id":"` + id + `","agy_replay_summary":"Prior chat summary","input":[{"role":"user","content":"Next turn"}]}`)
 	run, err = prepareExecution(req)
 	if err == nil {
 		defer endACPWork()
@@ -72,7 +72,7 @@ func TestPrepareExecutionPinsOrReplaysConversation(t *testing.T) {
 
 func testACPPrompt(t *testing.T, run agyExecution) string {
 	t.Helper()
-	body, err := decodeChatRequest(run.req.Payload)
+	body, err := run.req.readTurn()
 	if err != nil {
 		t.Fatal(err)
 	}
