@@ -15,6 +15,7 @@ ENTRY = {
     ),
     "author": "longafterx",
     "repository": "https://github.com/longafterx/cpa-agy-relay",
+    "logo": "https://raw.githubusercontent.com/longafterx/cpa-agy-relay/main/internal/plugin/assets/agy-relay.svg",
     "homepage": "https://github.com/longafterx/cpa-agy-relay#readme",
     "license": "MIT",
     "tags": ["Provider", "OAuth", "Antigravity", "Gemini"],
@@ -52,6 +53,7 @@ def prepare(path):
         listing = {
             **plugin,
             "description": ENTRY["description"],
+            "logo": ENTRY["logo"],
             "homepage": ENTRY["homepage"],
             "tags": list(dict.fromkeys([*plugin.get("tags", []), *ENTRY["tags"]])),
             "locales": {

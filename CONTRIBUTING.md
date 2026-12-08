@@ -49,17 +49,13 @@ Keep PRs focused. Explain:
 
 Do not commit generated `.so`, `.dylib`, `.dll`, or `.h` build outputs.
 
-## Releasing and submitting to the CPA store
+## Releases and the CPA store
 
-The Release workflow generates bilingual highlights from commits, changelog additions, and the diff since the previous reachable version tag. The first release uses the tagged history. GitHub displays the highlights above its generated PR and contributor notes. An automated store PR reuses the same highlights for the corresponding tag.
+Pushing a version tag such as `v0.1.0` publishes the platform ZIPs and `checksums.txt` to GitHub Releases. The Release workflow generates bilingual highlights from commits, changelog additions, and the diff since the previous reachable version tag. The first release uses the tagged history. GitHub displays the highlights above its generated PR and contributor notes.
 
-打 tag 后，Release 页面会先展示中文和英文的主要改动，再展示 GitHub 生成的 PR 和贡献者记录。商店收录或更新 PR 复用该版本的摘要。两种摘要都由 GitHub runner 在本机用 llama.cpp 运行 Qwen3-4B-Instruct-2507 生成。首次运行下载约 2.5 GB 模型权重，后续可复用 Actions 缓存，无需模型 API 密钥。
+打 tag 后，Release 页面会先展示中文和英文的主要改动，再展示 GitHub 生成的 PR 和贡献者记录。GitHub runner 在本机用 llama.cpp 运行 Qwen3-4B-Instruct-2507 生成摘要。首次运行下载约 2.5 GB 模型权重，后续可复用 Actions 缓存，无需模型 API 密钥。
 
-Pushing a tag such as `v0.1.0` runs the Release workflow. After it publishes the platform ZIPs and `checksums.txt`, a separate job opens a PR against the [official CPA registry](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store) to add AgyRelay or sync its descriptions, homepage, and tags from `scripts/prepare_store_listing.py`. The store maintainers review and merge the PR. CPA discovers new plugin versions from GitHub Releases automatically.
-
-Before the first submission, add a repository Actions secret named `PLUGIN_STORE_PR_TOKEN` under **Settings → Secrets and variables → Actions**. Use a GitHub personal access token (classic) with the `public_repo` scope from the account that should submit the PR. The job creates or reuses that account's public fork of the store. The release itself uses the repository's built-in token.
-
-The listing job skips tags outside the store's dotted numeric format, a listing whose metadata is already up to date, or an open PR from the workflow's listing branch. If submission fails after the release is published, fix the reported cause and choose **Re-run failed jobs** on that run.
+CPA reads the plugin version from the latest GitHub Release. When listing metadata such as the logo or description changes, run `python3 scripts/prepare_store_listing.py /path/to/registry.json` against a checkout of the store and submit the resulting diff to the [official CPA registry](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store).
 
 ## Coding style
 
