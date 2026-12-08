@@ -27,6 +27,7 @@ type turnRequest struct {
 	parallel                  *bool
 	maxOutput                 int
 	nativeTools, requiredTool bool
+	promptToolNotice          string // Set only on the render copy for a known live session.
 	hostedWebSearch           bool
 }
 

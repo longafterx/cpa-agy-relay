@@ -261,7 +261,7 @@ func TestCountTokensIncludesEarlierMessagesOnResume(t *testing.T) {
 
 func TestACPFollowUpPromptGuardsSlashCommands(t *testing.T) {
 	msg := []chatMessage{{Role: "user", Content: json.RawMessage(`"/usage"`)}}
-	out, err := buildFollowUpPrompt(msg, false, "", nil)
+	out, err := buildChatPromptWithAttachments(turnRequest{Messages: msg}, "sess", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestACPFollowUpPromptGuardsSlashCommands(t *testing.T) {
 	}
 
 	normal := []chatMessage{{Role: "user", Content: json.RawMessage(`"normal question"`)}}
-	out2, err := buildFollowUpPrompt(normal, false, "", nil)
+	out2, err := buildChatPromptWithAttachments(turnRequest{Messages: normal}, "sess", "", nil)
 	if err != nil || out2 != "normal question" {
 		t.Fatalf("normal follow-up = %q, %v", out2, err)
 	}
@@ -730,7 +730,7 @@ func TestACPMessageContentReleasesEarlierMediaOnInvalidBlockTypeAndVideoStringUR
 		{Role: "user", Content: json.RawMessage(`{"unexpected":"object"}`)},
 	}
 	var attachments []acpPromptBlock
-	_, err = buildFollowUpPrompt(msgs, false, workdir, &attachments)
+	_, err = buildChatPromptWithAttachments(turnRequest{Messages: msgs}, "sess", workdir, &attachments)
 	if err == nil {
 		t.Fatal("expected error for object content")
 	}

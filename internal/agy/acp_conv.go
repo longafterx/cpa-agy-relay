@@ -4,8 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"log"
 	"os"
 	"strings"
 	"sync"
@@ -24,10 +22,12 @@ const (
 )
 
 type acpConv struct {
-	client    *acpClient
-	sessionID string
-	info      acpSessionInfo
-	lastUsed  time.Time
+	client        *acpClient
+	sessionID     string
+	info          acpSessionInfo
+	lastUsed      time.Time
+	cacheKey      string
+	promptToolKey string
 }
 
 type sessionKey struct{ home, id string }
@@ -97,9 +97,9 @@ func evictConvLocked(c *acpConv) {
 }
 
 func putConv(key string, c *acpConv) {
-	c.lastUsed = time.Now()
-
 	acpConvs.Lock()
+	c.lastUsed = time.Now()
+	c.cacheKey = key
 	if old := acpConvs.m[key]; old != nil && old != c {
 		evictConvLocked(old)
 	}
@@ -125,12 +125,13 @@ func putConv(key string, c *acpConv) {
 }
 
 // restoreConv puts an unused conversation back unless a newer entry already replaced key.
-func restoreConv(key string, c *acpConv) {
+func restoreConv(c *acpConv) {
 	if c == nil || !c.client.alive() {
 		return
 	}
 
 	acpConvs.Lock()
+	key := c.cacheKey
 	if existing := acpConvs.m[key]; existing == nil {
 		c.lastUsed = time.Now()
 		acpConvs.m[key] = c
@@ -156,6 +157,7 @@ type acpPlan struct {
 	follow        []acpPromptBlock
 	reuse         *acpConv
 	scope         string
+	promptToolKey string
 	chatReq       turnRequest
 	opts          agyOptions
 	cfg           Config
@@ -210,55 +212,62 @@ func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
 			plan.release()
 			return nil, err
 		}
-		// A changed native chain has already built a fresh transcript for replay.
-		if plan.nativeCatalog != nil || plan.hasFull {
+		if plan.nativeCatalog != nil {
 			return plan, nil
 		}
 	}
-	chatReq = plan.chatReq
-	if opts.ConversationID != "" {
-		blocks, err := plan.ensureFull()
-		if err != nil {
-			return nil, err
+
+	if len(chatReq.Tools) > 0 {
+		// Hash the effective, ordered definitions once for both transcript lookup
+		// and explicit session IDs. Scope includes the current Responses directives.
+		catalogKey := convKey(plan.scope, chatReq.Tools, nil)
+		plan.scope += "\x00" + catalogKey
+		plan.promptToolKey = catalogKey
+		if chatReq.requiredTool {
+			plan.promptToolKey += ":required"
 		}
-		plan.follow = blocks
-		plan.reuse, plan.releaseClaim, err = claimConv("", cfg.AccountHome, opts.ConversationID)
-		if err != nil {
-			plan.release()
-			return nil, err
-		}
-		if plan.reuse != nil && plan.reuse.client.skipPermissions != plan.cfg.DangerouslySkipPermissions {
-			plan.reuse.client.closeSession(plan.reuse.sessionID)
-			plan.reuse = nil
-		}
+	}
+	// A changed native chain has already built a fresh prompt for replay.
+	if plan.hasFull {
 		return plan, nil
 	}
-	last := lastAssistantIndex(chatReq.Messages)
-	if last < 0 || last == len(chatReq.Messages)-1 || strings.EqualFold(req.Headers.Get(handoffHeader), "true") {
-		convDebug(plan.debug, map[string]any{"event": "lookup", "skip": "no assistant turn", "n": len(chatReq.Messages), "src": req.SourceFormat})
-		if _, err := plan.ensureFull(); err != nil {
-			return nil, err
-		}
-		return plan, nil
-	}
-	key := convKey(plan.scope, plan.chatReq.Tools, chatReq.Messages[:last+1])
-	conv, release, _ := claimConv(key, cfg.AccountHome, "")
-	plan.releaseClaim = release
-	convDebug(plan.debug, map[string]any{"event": "lookup", "key": key[:12], "hit": conv != nil, "n": len(chatReq.Messages),
-		"tools": len(chatReq.Tools), "scope": plan.scope, "src": req.SourceFormat, "msgs": describeMessages(chatReq.Messages[:last+1])})
-	if conv != nil {
-		blocks, paths, err := plan.followUp(conv.sessionID, last)
-		if err == nil {
-			plan.reuse = conv
-			plan.follow = blocks
-			plan.mediaRefs = append(plan.mediaRefs, paths...)
+
+	var key string
+	var history []chatMessage
+	if opts.ConversationID == "" {
+		last := lastAssistantIndex(chatReq.Messages)
+		if last < 0 || last == len(chatReq.Messages)-1 || strings.EqualFold(req.Headers.Get(handoffHeader), "true") {
+			convDebug(plan.debug, map[string]any{"event": "lookup", "skip": "no assistant turn", "n": len(chatReq.Messages), "src": req.SourceFormat})
+			if _, err := plan.ensureFull(); err != nil {
+				return nil, err
+			}
 			return plan, nil
 		}
-		restoreConv(key, conv)
-		plan.release()
+		history = chatReq.Messages[:last+1]
+		key = convKey(plan.scope, nil, history)
+	}
+	plan.reuse, plan.releaseClaim, err = claimConv(key, cfg.AccountHome, opts.ConversationID)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := plan.ensureFull(); err != nil {
+	if key != "" && plan.debug != "" {
+		convDebug(plan.debug, map[string]any{"event": "lookup", "key": key[:12], "hit": plan.reuse != nil, "n": len(chatReq.Messages),
+			"tools": len(chatReq.Tools), "scope": plan.scope, "src": req.SourceFormat, "msgs": describeMessages(history)})
+	}
+	if plan.reuse != nil && plan.reuse.client.skipPermissions != plan.cfg.DangerouslySkipPermissions {
+		plan.reuse.client.closeSession(plan.reuse.sessionID)
+		plan.reuse = nil
+	}
+	if plan.reuse == nil {
+		_, err = plan.ensureFull()
+	} else {
+		var paths []string
+		plan.follow, paths, err = plan.followUp(plan.reuse)
+		plan.mediaRefs = append(plan.mediaRefs, paths...)
+	}
+	if err != nil {
+		restoreConv(plan.reuse)
+		plan.release()
 		return nil, err
 	}
 	return plan, nil
@@ -268,28 +277,23 @@ func (p *acpPlan) usesPromptFallback() bool {
 	return p.cfg.ACPToolTransport == "mcp" && p.nativeCatalog == nil && len(p.chatReq.Tools) > 0
 }
 
-func (p *acpPlan) followUp(sessionID string, last int) ([]acpPromptBlock, []string, error) {
-	if p.usesPromptFallback() || p.chatReq.directive() != "" {
-		// The session holds the history. Send the current tool definitions and
-		// new messages even when reusing a session by its transcript.
-		opts := p.opts
-		opts.ConversationID = sessionID
-		return buildACPBlocks(p.chatReq, opts, p.cfg)
+func (p *acpPlan) followUp(conv *acpConv) ([]acpPromptBlock, []string, error) {
+	// Only the live follow-up gets this rendering hint. ensureFull must be able
+	// to rebuild the complete catalog if the resident dies after lookup.
+	chat, opts := p.chatReq, p.opts
+	opts.ConversationID = conv.sessionID
+	if conv.promptToolKey != "" {
+		switch p.promptToolKey {
+		case conv.promptToolKey:
+			chat.promptToolNotice = "Use the most recent client tool definitions in this session. Return client calls in the tool_calls JSON fence as previously instructed.\n"
+			if chat.requiredTool {
+				chat.promptToolNotice += requiredToolInstruction
+			}
+		case "":
+			chat.promptToolNotice = "No client tools are available for this turn. Answer without calling earlier tools.\n"
+		}
 	}
-	var attachments []acpPromptBlock
-	messages := p.chatReq.Messages[last+1:]
-	text, err := buildFollowUpPrompt(messages, len(p.chatReq.Tools) > 0, p.cfg.Workdir, &attachments)
-	if err != nil {
-		return nil, nil, err
-	}
-	paths := mediaPathsFromBlocks(attachments)
-	if p.cfg.MaxPromptBytes > 0 && p.cfg.MaxPromptAction == PromptActionError && len(text) > p.cfg.MaxPromptBytes {
-		releaseMediaRefs(paths)
-		log.Printf("cpa-agy-relay: rejecting oversized acp follow-up prompt (%d bytes > max_prompt_bytes=%d, messages=%d, tools=%d, model=%s)", len(text), p.cfg.MaxPromptBytes, len(messages), len(p.chatReq.Tools), p.opts.NativeModel)
-		return nil, nil, promptTooLargeErrorWithContext(len(text), p.cfg.MaxPromptBytes, len(messages), len(p.chatReq.Tools))
-	}
-	blocks := append([]acpPromptBlock{{"type": "text", "text": text}}, attachments...)
-	return blocks, paths, nil
+	return buildACPBlocks(chat, opts, p.cfg)
 }
 
 // retainConv keeps a finished turn's session for the request that will carry this reply as history.
@@ -317,7 +321,7 @@ func (p *acpPlan) retainConv(conv *acpConv, reply string, toolCalls []toolcall.C
 		assistant.Content, _ = json.Marshal(reply)
 	}
 	history := append(append([]chatMessage(nil), p.chatReq.Messages...), assistant)
-	key := convKey(p.scope, p.chatReq.Tools, history)
+	key := convKey(p.scope, nil, history)
 	convDebug(p.debug, map[string]any{"event": "store", "key": key[:12], "n": len(history), "tools": len(p.chatReq.Tools),
 		"scope": p.scope, "msgs": describeMessages(history)})
 	putConv(key, conv)
@@ -334,44 +338,6 @@ func lastAssistantIndex(messages []chatMessage) int {
 
 func startsWithSlash(text string) bool {
 	return strings.HasPrefix(strings.TrimLeftFunc(text, unicode.IsSpace), "/")
-}
-
-func buildFollowUpPrompt(messages []chatMessage, hasTools bool, workdir string, attachments *[]acpPromptBlock) (string, error) {
-	if !hasTools && len(messages) == 1 && canonRole(messages[0].Role) == "user" {
-		content, err := messageContent(messages[0].Content, workdir, attachments)
-		if err != nil {
-			return "", err
-		}
-		// Never pass a bare "/" message to agy acp, which has no --disable-slash-commands flag.
-		if !startsWithSlash(content) {
-			return content, nil
-		}
-	}
-	var b strings.Builder
-	for i, msg := range messages {
-		content, err := messageContent(msg.Content, workdir, attachments)
-		if err != nil {
-			return "", fmt.Errorf("message %d: %w", i+1, err)
-		}
-		b.WriteString("--- message role=" + canonRole(msg.Role))
-		if msg.Phase != "" {
-			b.WriteString(" phase=" + msg.Phase)
-		}
-		if msg.Name != "" {
-			b.WriteString(" name=" + msg.Name)
-		}
-		if msg.ToolCallID != "" {
-			b.WriteString(" tool_call_id=" + msg.ToolCallID)
-		}
-		b.WriteString(" ---\n")
-		if content != "" {
-			b.WriteString(strings.TrimRight(content, "\n") + "\n")
-		}
-	}
-	if hasTools {
-		b.WriteString("\n[The client-side tools listed earlier in this conversation are still available. To call one, reply ONLY with a ```tool_calls JSON block as instructed earlier.]\n")
-	}
-	return b.String(), nil
 }
 
 // Fingerprint the ordered transcript, including call/result IDs and exact text.

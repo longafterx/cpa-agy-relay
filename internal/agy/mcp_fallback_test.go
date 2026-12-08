@@ -295,8 +295,8 @@ fi
 	}
 	defer follow.release()
 	if follow.reuse == nil || follow.reuse.sessionID != result.ConversationID ||
-		!strings.Contains(follow.follow[0]["text"].(string), string(chat.Tools[1])) {
-		t.Fatal("cached prompt session did not receive the full current tool definitions")
+		strings.Contains(follow.follow[0]["text"].(string), string(chat.Tools[1])) {
+		t.Fatal("expected the replayed session to remember its oversized catalog")
 	}
 
 	chat.Tools = chat.Tools[:1]

@@ -752,6 +752,12 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 	if onPromptStart != nil {
 		onPromptStart()
 	}
+	catalogKey := plan.promptToolKey
+	if cfg.MaxPromptBytes == 0 && len(blocks[0]["text"].(string)) > acpTextBudget {
+		// With splitting disabled agy can truncate long input. A successful
+		// answer alone cannot confirm that it retained the complete catalog.
+		catalogKey = ""
+	}
 	blocks, err := prepareACPText(ctx, c, sessionID, blocks, cfg)
 	if err != nil {
 		c.closeSession(sessionID)
@@ -767,7 +773,7 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 		return result, nil, err, retryable
 	}
 	c.unregister(sessionID)
-	return result, &acpConv{client: c, sessionID: sessionID, info: info}, nil, false
+	return result, &acpConv{client: c, sessionID: sessionID, info: info, promptToolKey: catalogKey}, nil, false
 }
 
 func setACPModel(ctx context.Context, c *acpClient, info acpSessionInfo, opts agyOptions) error {

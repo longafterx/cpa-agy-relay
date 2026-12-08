@@ -59,7 +59,7 @@ func buildChatPromptWithAttachments(req turnRequest, convID, workdir string, att
 	}
 
 	// For a single user message in a resumed conversation without tools, pass the content directly.
-	if convID != "" && req.directive() == "" && !req.nativeTools && len(messages) == 1 && (strings.TrimSpace(messages[0].Role) == "" || strings.EqualFold(strings.TrimSpace(messages[0].Role), "user")) && len(req.Tools) == 0 && messages[0].ToolCallID == "" && len(messages[0].ToolCalls) == 0 {
+	if convID != "" && req.directive() == "" && req.promptToolNotice == "" && !req.nativeTools && len(messages) == 1 && (strings.TrimSpace(messages[0].Role) == "" || strings.EqualFold(strings.TrimSpace(messages[0].Role), "user")) && len(req.Tools) == 0 && messages[0].ToolCallID == "" && len(messages[0].ToolCalls) == 0 {
 		content, err := messageContent(messages[0].Content, workdir, attachments)
 		if err != nil {
 			return "", NewError(CodeRequestScoped, fmt.Sprintf("message: %v", err), http.StatusBadRequest)
@@ -89,7 +89,12 @@ func buildChatPromptWithAttachments(req turnRequest, convID, workdir string, att
 
 	// The client-tools contract goes first: agy caps the inline prompt and truncates
 	// from the tail, so a trailing instruction block is the first thing to be lost.
-	if len(req.Tools) > 0 && !req.nativeTools {
+	if req.promptToolNotice != "" {
+		b.WriteString(req.promptToolNotice)
+	} else if len(req.Tools) > 0 && !req.nativeTools {
+		if convID != "" {
+			b.WriteString("The following client tool contract supersedes any earlier one for this turn.\n")
+		}
 		writeToolInstruction(&b, req.Tools, req.requiredTool)
 	}
 
