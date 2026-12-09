@@ -178,7 +178,13 @@ func (p *acpPlan) routeMCP(req Request) error {
 	if err != nil {
 		return err
 	}
-	if catalog.fits() {
+	// Harness uses each response's input usage to detect context overflow. ACP
+	// reports usage when session/prompt finishes, which can span many native
+	// tool calls. Give new Harness requests one completed prompt per response.
+	// A result for an outstanding native call still belongs to its parked turn.
+	product, _, _ := strings.Cut(req.Headers.Get("User-Agent"), "/")
+	needsPromptUsage := !resume && len(chat.Tools) > 0 && strings.EqualFold(product, "deepseek-harness")
+	if catalog.fits() && !needsPromptUsage {
 		p.nativeCatalog = &catalog
 		chat.nativeTools = true
 	} else {

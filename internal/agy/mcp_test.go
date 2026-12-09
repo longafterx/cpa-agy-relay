@@ -167,6 +167,9 @@ func ExerciseMCPRoundTrip(t *testing.T, checkAccount func([]byte)) {
 		t.Fatal("missing ACP session ID on parked tool call")
 	}
 	opts.ConversationID = first.ConversationID
+	// Even a client normally routed to prompt transport must finish an
+	// outstanding native call through the original MCP turn.
+	req.Headers.Set("User-Agent", "deepseek-harness/0.2.2")
 	for step := 0; step < 2; step++ {
 		if len(result.toolCalls) != 1 || result.toolCalls[0].Function.Name != "lookup" {
 			t.Fatalf("missing native call: %+v", result)

@@ -8,7 +8,7 @@
 
 续聊可以传完整历史或插件签发的 `conversation_id`。插件支持前台无状态生成。Codex 可以在每次请求里附带可选的 OpenAI 托管 `web_search`。插件会跳过这项声明，保留可用的客户端工具。如果请求强制使用托管网页搜索，插件返回 HTTP 400。`previous_response_id`、仅含加密内容的推理历史及托管的 `file_search` 也会返回请求错误。指定 JSON 输出格式时，插件会提示 agy 并校验结果。指定输出 token 上限时，插件会提示 agy 并检查返回的用量。这两种情况下流式文本可能要等到本轮结束才发出。
 
-模型请求统一通过 ACP（Agent Client Protocol）发送。普通请求可以复用常驻的 `agy acp` 进程，长提示词在同一个会话中分段发送。默认通过 MCP 向 `agy` 提供客户端工具。完整目录超过 54,000 字节时，该请求改用提示词传递工具。同一活跃会话可复用已收到的工具定义。工具由客户端执行。
+模型请求统一通过 ACP（Agent Client Protocol）发送。普通请求可以复用常驻的 `agy acp` 进程，长提示词在同一个会话中分段发送。默认通过 MCP 向 `agy` 提供客户端工具。DeepSeek Harness 的工具请求和完整目录超过 54,000 字节的请求使用提示词传递工具。同一活跃会话可复用已收到的工具定义。工具由客户端执行。
 
 从 seed 插件迁移时，使用新配置键 `cpa-agy-relay`，并为 AgyRelay 分配独立的账号目录。面板默认将账号保存在 `~/.agy-relay-accounts`。切换客户端的模型前缀后请新建对话，原插件的 MCP 调用和会话签名密钥仍属于原插件。
 
@@ -152,7 +152,7 @@ plugins:
 | --- | --- | --- |
 | `binary_path` | `agy` | 官方 Antigravity CLI 的可执行文件名或绝对路径。 |
 | `workdir` | 空 | `agy` 执行请求时的工作目录。应设为允许它访问的项目目录。 |
-| `acp_tool_transport` | `mcp` | 完整目录不超过 54,000 字节时使用原生 MCP，超出时该请求自动使用提示词。选择 `prompt` 可始终通过提示词传递工具。 |
+| `acp_tool_transport` | `mcp` | 默认在完整目录不超过 54,000 字节时使用原生 MCP。DeepSeek Harness 的工具请求和更大的目录使用提示词。选择 `prompt` 可始终通过提示词传递工具。 |
 | `request_timeout` | `30m` | ACP 单轮请求或整条 MCP 调用链的时间预算，须为正时长。 |
 | `reasoning_effort` | 空 | 未在请求中指定时采用的推理强度。 |
 | `dangerously_skip_permissions` | `false` | 传入 `--dangerously-skip-permissions`，自动批准 Antigravity 工具的权限请求，包括文件写入和命令执行。 |
@@ -265,6 +265,10 @@ plugins:
     cpa-agy-relay:
       acp_tool_transport: prompt
 ```
+
+AgyRelay 通过 `deepseek-harness/<version>` User-Agent 识别 DeepSeek Harness。新的工具请求使用提示词模式，每个响应都能拿到对应的上游 Token 用量。已发出的原生 MCP 工具调用仍通过原 ID 续接。
+
+其他客户端使用 `mcp` 时的流程如下。
 
 1. AgyRelay 先按 `tool_choice` 选出本次可用工具，再计算完整 MCP 目录序列化后的字节数。**不超过 54,000 字节**时，本轮专用的 `agy acp --ide-mcp-port` 进程通过内嵌的 stdio 中继获取工具。超过预算时，本轮改走 `prompt`。首次完整发送工具定义、描述和参数结构。同一活跃会话里，工具定义和调用约束相同时，续轮只附简短提醒。目录变化或会话需要重建时，重新发送完整的当前目录。每次请求都重新判断传输方式。
 2. 当 `agy` 调用工具时，CPA 向客户端返回工具调用和唯一 ID。客户端按自身权限执行工具，并通过 Responses 或 Chat Completions 接口带回对应 ID 和结果。服务端会保持原来的 `agy` 请求，收到结果后继续生成，或发起下一次工具调用。

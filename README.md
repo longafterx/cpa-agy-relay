@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 AgyRelay connects CLIProxyAPI (CPA) to Google Antigravity through the official `agy` executable. CPA registers the plugin as **`cpa-agy-relay`** and publishes models under **`agy-relay/`**, for example `agy-relay/gemini-4-neon`. The models available to each account come from its own CLI session.
 
-AgyRelay sends every model request through ACP. The plugin reuses an `agy acp` process for ordinary requests and sends long prompts in parts within the same session. By default, AgyRelay exposes client tools through MCP. If the complete catalog exceeds 54,000 bytes, it uses prompt transport and reuses unchanged tool definitions in the same live session.
+AgyRelay sends every model request through ACP. The plugin reuses an `agy acp` process for ordinary requests and sends long prompts in parts within the same session. By default, AgyRelay exposes client tools through MCP. DeepSeek Harness tool requests and catalogs over 54,000 bytes use prompt transport, which reuses unchanged tool definitions in the same live session.
 
 CPA forwards `/v1/responses` requests to AgyRelay in OpenAI Responses format. Its built-in translators also let Chat Completions, Claude Messages and Gemini clients use the same executor. Each enabled `agy-relay` credential provides access to its signed-in account home. The official CLI handles Google sign-in and upstream requests.
 
@@ -205,7 +205,7 @@ Reasoning effort can be configured via:
 | `max_prompt_bytes` | `150000` | Byte threshold for the `error` action. Setting this to `0` disables rejection and ACP segmentation. |
 | `max_prompt_action` | `split` | `split` accepts long prompts. `error` rejects prompts above the byte threshold with HTTP 413. Both segment accepted text over 112 KiB when the threshold is nonzero. |
 | `stream_keepalive_interval` | `15s` | Optional duration (minimum `15s`; `0s` disables) to emit no-op streaming content deltas (`""`) while waiting on `agy` after turn initialization, preventing idle client or reverse-proxy timeouts on long turns. |
-| `acp_tool_transport` | `mcp` | Use native MCP for catalogs up to 54,000 bytes and prompt transport for larger catalogs. Select `prompt` to always send tools in the prompt. |
+| `acp_tool_transport` | `mcp` | Use native MCP for catalogs up to 54,000 bytes. DeepSeek Harness tool requests and larger catalogs use prompt transport. Select `prompt` to always send tools in the prompt. |
 | `conv_debug_file` | empty | Optional JSONL log file path for troubleshooting ACP session lookup/store fingerprints (contains message excerpts; enable only during short debugging sessions). |
 | `accounts_dir` | empty | Directory holding one agy home per account. Accounts added from the panel go here (`~/.agy-relay-accounts` when empty). See [Multiple accounts](#multiple-accounts). |
 
@@ -346,7 +346,9 @@ plugins:
       acp_tool_transport: prompt
 ```
 
-With `mcp`, AgyRelay applies `tool_choice` and measures the complete serialized MCP catalog before starting the turn. At **54,000 bytes or less**, a private `agy acp --ide-mcp-port` process receives the catalog through the embedded stdio relay. Above that budget, AgyRelay selects prompt transport for the request. The first turn sends the full tool descriptions and parameter schemas. Later turns in the same live session send a short reminder while the definitions and calling constraints match. A changed catalog or a session replay sends the full current definitions again. The usual prompt size and segmentation settings apply.
+For DeepSeek Harness (identified by its `deepseek-harness/<version>` User-Agent), new tool requests use prompt transport so each response carries its own upstream token usage. A previously issued native MCP call ID still resumes the original turn.
+
+For other clients with `mcp`, AgyRelay applies `tool_choice` and measures the complete serialized MCP catalog before starting the turn. At **54,000 bytes or less**, a private `agy acp --ide-mcp-port` process receives the catalog through the embedded stdio relay. Above that budget, AgyRelay selects prompt transport for the request. The first turn sends the full tool descriptions and parameter schemas. Later turns in the same live session send a short reminder while the definitions and calling constraints match. A changed catalog or a session replay sends the full current definitions again. The usual prompt size and segmentation settings apply.
 
 When agy calls a tool, CPA returns a client tool call with a unique ID. Send the result with that ID through the usual Responses or Chat Completions API. The client executes the tool under its own permissions. The server keeps the original agy prompt open for the result. A chain can call several tools in succession. Each result has a 150-second deadline and the entire chain uses `request_timeout`. Up to four chains can be live at once. Expired and already answered calls return HTTP 409. A changed tool catalog can be replayed from the supplied transcript. When the answer finishes, the dedicated process exits. A new tool-enabled user turn pays its startup cost again.
 

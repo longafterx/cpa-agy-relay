@@ -30,6 +30,84 @@ func fallbackRequest(t *testing.T, tools []json.RawMessage, choice any) Request 
 	return Request{Payload: body, StreamID: "fallback", Model: "agy-relay/default"}
 }
 
+func TestHarnessUsagePerToolRequest(t *testing.T) {
+	cfg, _ := setupMCPAndPromptAgents(t)
+	SetConfig(cfg)
+	reply := filepath.Join(t.TempDir(), "reply")
+	t.Setenv("ACP_TEST_REPLY_FILE", reply)
+	if err := os.WriteFile(reply, mustRawText(t, `[{"name":"lookup","arguments":{"ticket":7}}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tools := []json.RawMessage{fallbackTool("lookup", "private_schema_marker")}
+	req := fallbackRequest(t, tools, "auto")
+	req.Headers = http.Header{"User-Agent": {"deepseek-harness/0.2.2-rc.5 (+https://github.com/deepseek-ai/deepseek-harness) desktop"}}
+	// The first HTTP response must already have usage when it hands a tool to the client.
+	type wireResponse struct {
+		Output []struct {
+			Type, Name string
+			CallID     string `json:"call_id"`
+			Arguments  string
+		}
+		Usage agyUsage
+	}
+	var first wireResponse
+	done := make(chan error, 1)
+	_, err := StartStream(req, StreamOutput{
+		Emit: func(_ string, frame []byte) error {
+			_, data, _ := strings.Cut(string(frame), "data: ")
+			var event struct {
+				Type     string
+				Response json.RawMessage
+			}
+			if err := json.Unmarshal([]byte(data), &event); err != nil {
+				return err
+			}
+			if event.Type == "response.completed" {
+				return json.Unmarshal(event.Response, &first)
+			}
+			return nil
+		},
+		Close: func(_ string, err error) { done <- err },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if first.Usage.InputTokens != 15 || first.Usage.OutputTokens != 4 || first.Usage.TotalTokens != 19 ||
+		len(first.Output) != 1 || first.Output[0].Name != "lookup" || first.Output[0].CallID == "" {
+		t.Fatalf("tool response: %+v", first)
+	}
+
+	if err := os.WriteFile(reply, mustRawText(t, "ticket resolved"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	call := first.Output[0]
+	req.Payload, err = json.Marshal(responseObject{
+		"tools": tools,
+		"input": []responseObject{
+			{"role": "user", "content": "use the lookup tool"},
+			{"type": "function_call", "call_id": call.CallID, "name": call.Name, "arguments": call.Arguments},
+			{"type": "function_call_output", "call_id": call.CallID, "output": "ticket resolved"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := Execute(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last wireResponse
+	if err := json.Unmarshal(resp.Payload, &last); err != nil {
+		t.Fatal(err)
+	}
+	if last.Usage != first.Usage || len(last.Output) != 1 || last.Output[0].Type != "message" {
+		t.Fatalf("final response: %+v", last)
+	}
+}
+
 func TestMCPFullCatalogBudgetBoundary(t *testing.T) {
 	const name = "namespace.lookup"
 	spec := fallbackTool(name, "x")
@@ -209,7 +287,8 @@ func TestMCPOversizedCatalogHonorsToolChoice(t *testing.T) {
 	}
 }
 
-func TestMCPResultWithOversizedCatalogReplaysOnce(t *testing.T) {
+func setupMCPAndPromptAgents(t *testing.T) (Config, string) {
+	t.Helper()
 	if len(relayBinary) == 0 {
 		t.Skip("make test embeds the relay")
 	}
@@ -229,6 +308,11 @@ fi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { mcpTurns.cancelExcept(nil) })
+	return cfg, promptLog
+}
+
+func TestMCPResultWithOversizedCatalogReplaysOnce(t *testing.T) {
+	cfg, promptLog := setupMCPAndPromptAgents(t)
 	opts := agyOptions{HasTools: true}
 	req := fallbackRequest(t, []json.RawMessage{fallbackTool("lookup", "private_schema_marker")}, "auto")
 	first, err := executeNonStreamACP(req, cfg, opts)
