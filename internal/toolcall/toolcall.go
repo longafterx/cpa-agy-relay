@@ -150,7 +150,9 @@ func explicitPayload(text string, start int) (string, error) {
 		}
 		pos += len(line) + 1
 	}
-	return "", fmt.Errorf("tool_calls block has no closing fence")
+	// ACP has finished the reply. Let the batch decoder validate everything
+	// through EOF, including any trailing text or unfinished second call.
+	return strings.TrimSuffix(strings.TrimRight(body, " \t\r\n"), "```"), nil
 }
 
 // CompactJSON removes insignificant whitespace from valid JSON so multi-line
@@ -270,7 +272,7 @@ func Parse(response string, declared []string, allowBare bool) ([]Call, error) {
 		if err != nil {
 			return nil, err
 		}
-		return decodeCalls(payload, declared)
+		return ParseBatch(payload, declared)
 	}
 	trimmed := strings.TrimSpace(response)
 	var block string
@@ -290,6 +292,60 @@ func Parse(response string, declared []string, allowBare bool) ([]Call, error) {
 	}
 	calls, _ := decodeCalls(block, declared)
 	return calls, nil
+}
+
+// ParseBatch decodes an entire, explicitly requested tool payload atomically.
+func ParseBatch(payload string, declared []string) ([]Call, error) {
+	if strings.Contains(payload, `\x`) {
+		payload = escapeArgumentHex(payload)
+	}
+	return decodeCalls(payload, declared)
+}
+
+// Shell and regex arguments can contain literal \x sequences. Preserve the
+// backslash when the model omitted its JSON escape inside an arguments object.
+func escapeArgumentHex(payload string) string {
+	const key = `"arguments"`
+	const whitespace = " \t\r\n"
+	var fixed strings.Builder
+	var copied, argsEnd int
+	var quoted bool
+	for i := 0; i < len(payload); i++ {
+		switch payload[i] {
+		case '"':
+			quoted = !quoted
+			if !quoted || i < argsEnd || !strings.HasPrefix(payload[i:], key) {
+				continue
+			}
+			tail := strings.TrimLeft(payload[i+len(key):], whitespace)
+			value, ok := strings.CutPrefix(tail, ":")
+			if !ok {
+				continue
+			}
+			value = strings.TrimLeft(value, whitespace)
+			if strings.HasPrefix(value, "{") {
+				argsEnd = jsonValueEnd(payload, len(payload)-len(value))
+				if argsEnd < 0 {
+					return payload
+				}
+			}
+		case '\\':
+			if !quoted || i+1 >= len(payload) {
+				continue
+			}
+			if i < argsEnd && payload[i+1] == 'x' {
+				fixed.WriteString(payload[copied : i+1])
+				fixed.WriteByte('\\')
+				copied = i + 1
+			}
+			i++ // Consume an escape pair, including an already escaped backslash.
+		}
+	}
+	if copied == 0 {
+		return payload
+	}
+	fixed.WriteString(payload[copied:])
+	return fixed.String()
 }
 
 func decodeCalls(payload string, declared []string) ([]Call, error) {

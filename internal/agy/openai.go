@@ -157,7 +157,7 @@ func writeToolInstruction(b *strings.Builder, tools []json.RawMessage, required 
 	}
 	b.WriteString("\nIf a client tool call is needed, reply ONLY with a JSON block in this exact markdown code fence:\n")
 	b.WriteString("```tool_calls\n[\n  {\n    \"name\": \"tool_name\",\n    \"arguments\": { ... }\n  }\n]\n```\n")
-	b.WriteString("Use valid JSON escaping in arguments. Apostrophes need no escape in a JSON string.\n")
+	b.WriteString("Use valid JSON escaping in arguments. Double literal backslashes (e.g. \\\\x20 for a literal \\x20). Apostrophes need no escape.\n")
 	if required {
 		b.WriteString(requiredToolInstruction)
 	} else {

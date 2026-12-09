@@ -259,7 +259,9 @@ func TestExplicitBatchIsAtomic(t *testing.T) {
 		{"missing name", `[{"name":"first"},{"arguments":{}}]`},
 		{"invalid arguments", `[{"name":"first"},{"name":"second","arguments":"not an object"}]`},
 		{"trailing data", `[{"name":"first"}] garbage`},
-		{"missing close", `[{"name":"first"}]`},
+		{"missing close", `[{"name":"first"},{"name":"second"}`},
+		{"hex escape outside arguments", `[{"name":"look\x75p","arguments":{"text":"\x41"}}]`},
+		{"invalid mixed escapes", `[{"name":"lookup","arguments":{"text":"\x41\q"}}]`},
 		{"separate batches", "[{\"name\":\"first\"}]\n```\n```tool_calls\n[{\"name\":\"second\"}]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

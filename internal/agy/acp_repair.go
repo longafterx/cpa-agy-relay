@@ -2,7 +2,6 @@ package agy
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -49,8 +48,8 @@ func (p *acpPlan) finishPrompt(ctx context.Context, c *acpClient, sink *acpSink,
 func correctPromptCalls(ctx context.Context, c *acpClient, sink *acpSink, r *agyResult, names []string, cause error) ([]toolcall.Call, error) {
 	log.Printf("cpa-agy-relay: requesting one ACP tool call correction: %v", cause)
 	prompt := fmt.Sprintf("Your previous client tool call could not be decoded (%s). Nothing was dispatched. "+
-		"Return the entire intended batch in one ```tool_calls fenced JSON array. Preserve the tool names, order and argument values. "+
-		"Use valid JSON escaping and an object for each call's arguments. Do not execute any tools or add commentary.", cause)
+		"Return the entire intended batch as one JSON array, without Markdown. Preserve the tool names, order and argument values. "+
+		"Double each literal backslash in JSON strings and use an object for each call's arguments. Do not execute any tools or add commentary.", cause)
 	blocks := []acpPromptBlock{{"type": "text", "text": prompt}}
 	// The first reply owns any client-visible commentary. Buffer the correction privately.
 	correction, err, _ := runACPTurn(ctx, c, r.ConversationID, sink, blocks, func(string) error { return nil })
@@ -71,10 +70,15 @@ func correctPromptCalls(ctx context.Context, c *acpClient, sink *acpSink, r *agy
 	if body, ok := strings.CutPrefix(reply, "```json"); ok {
 		reply = "```tool_calls" + body
 	}
-	if toolcall.FenceStart(reply) < 0 && !json.Valid([]byte(reply)) {
+	var calls []toolcall.Call
+	switch {
+	case toolcall.FenceStart(reply) >= 0:
+		calls, err = toolcall.Parse(reply, names, true)
+	case strings.HasPrefix(reply, "["), strings.HasPrefix(reply, "{"):
+		calls, err = toolcall.ParseBatch(reply, names)
+	default:
 		return nil, NewError(CodeRequestScoped, "agy returned no complete tool_calls batch after one correction", http.StatusBadGateway)
 	}
-	calls, err := toolcall.Parse(reply, names, true)
 	if err != nil {
 		return nil, NewError(CodeRequestScoped, "agy returned invalid tool_calls after one correction: "+err.Error(), http.StatusBadGateway)
 	}

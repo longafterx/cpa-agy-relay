@@ -13,6 +13,7 @@ func TestPromptToolRepair(t *testing.T) {
 	const fence = "```tool_calls\n"
 	const end = "\n```"
 	const batch = `[{"name":"lookup","arguments":{"text":"Ada's book"}},{"name":"lookup","arguments":{"text":"second"}}]`
+	const hexBatch = `[{"name":"lookup","arguments":{"text":"pattern\x20 and \\x31"}},{"name":"lookup","arguments":{"text":"second"}}]`
 	valid := fence + batch + end
 	invalid := commentary + strings.Replace(valid, "Ada's", `Ada\'s`, 1)
 
@@ -23,6 +24,14 @@ func TestPromptToolRepair(t *testing.T) {
 		failure                     bool
 	}{
 		{"repaired", invalid, valid, "auto", 2, 2, commentary, false},
+		{"literal hex in original", commentary + fence + hexBatch + end, "", "auto", 1, 2, commentary, false},
+		{"missing close on correction", invalid, fence + batch, "auto", 2, 2, commentary, false},
+		{"hex and missing close", commentary + fence + hexBatch, "", "auto", 1, 2, commentary, false},
+		{"literal hex in bare correction", invalid, hexBatch, "auto", 2, 2, commentary, false},
+		{"stop reason on complete JSON", commentary + fence + hexBatch, "", "auto", 1, 0, commentary, false},
+		{"inline closing fence", invalid, fence + batch + "```", "auto", 2, 2, commentary, false},
+		{"broken correction at EOF", invalid, fence + strings.TrimSuffix(batch, "]"), "auto", 2, 0, commentary, true},
+		{"trailing prose at EOF", invalid, fence + batch + "\nextra", "auto", 2, 0, commentary, true},
 		{"still invalid", invalid, invalid, "auto", 2, 0, commentary, true},
 		{"repair truncated", invalid, valid, "auto", 2, 0, commentary, true},
 		{"original truncated", invalid, "", "auto", 1, 0, commentary, false},
@@ -40,7 +49,7 @@ func TestPromptToolRepair(t *testing.T) {
 				SetConfig(cfg)
 				expectedStatus := "completed"
 				switch tc.name {
-				case "original truncated":
+				case "original truncated", "stop reason on complete JSON":
 					t.Setenv("ACP_TEST_STOP_REASON", "max_tokens")
 					expectedStatus = "incomplete"
 				case "repair truncated":
@@ -143,7 +152,11 @@ func TestPromptToolRepair(t *testing.T) {
 				if len(calls) != tc.calls {
 					t.Fatalf("calls = %v", calls)
 				}
-				if tc.calls == 2 && (calls[0] != `{"text":"Ada's book"}` || calls[1] != `{"text":"second"}`) {
+				wantFirst := `{"text":"Ada's book"}`
+				if strings.Contains(tc.first, hexBatch) || tc.second == hexBatch {
+					wantFirst = `{"text":"pattern\\x20 and \\x31"}`
+				}
+				if tc.calls == 2 && (calls[0] != wantFirst || calls[1] != `{"text":"second"}`) {
 					t.Fatal(calls)
 				}
 				u, n := body.Usage, tc.prompts
@@ -171,7 +184,7 @@ func TestPromptToolRepair(t *testing.T) {
 					}
 					if i == 1 {
 						p := rpc.Params.Prompt[0].Text
-						if rpc.Params.SessionID != session || !strings.Contains(p, "escape") || strings.Contains(p, "use the lookup tool") {
+						if rpc.Params.SessionID != session || !strings.Contains(p, "one JSON array") || strings.Contains(p, "use the lookup tool") {
 							t.Fatalf("unexpected repair RPC %+v", rpc.Params)
 						}
 					}
