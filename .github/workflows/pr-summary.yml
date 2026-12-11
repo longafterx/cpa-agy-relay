@@ -43,7 +43,7 @@ jobs:
           title: ${{ github.event.pull_request.title }}
       - name: Update the summary in the PR description
         if: steps.range.outputs.base != ''
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           HIGHLIGHTS: ${{ steps.notes.outputs.markdown }}
         with:
