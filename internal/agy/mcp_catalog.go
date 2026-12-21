@@ -28,6 +28,7 @@ type mcpCatalog struct {
 	names         map[string]string // agy name -> original client name
 	tier, context string
 	wrapper       string
+	reader        string // bridge-local, never a client tool or a batch target
 	limit         int
 	targets       map[string]mcpTool
 }
@@ -65,11 +66,24 @@ func makeMCPCatalog(specs []json.RawMessage) (mcpCatalog, error) {
 		}
 		c.tools = append(c.tools, mcpTool{Name: name, Description: desc, InputSchema: spec.Parameters, Meta: map[string]bool{"antigravity/alwaysLoad": true}})
 	}
+	if len(c.tools) != 0 {
+		c.reader = "relay_read_result"
+		for i := 1; c.names[c.reader] != ""; i++ {
+			c.reader = fmt.Sprintf("relay_read_result_%d", i)
+		}
+	}
 	return c, nil
 }
 
+func (c mcpCatalog) listedTools() []mcpTool {
+	if c.reader == "" {
+		return c.tools
+	}
+	return append(c.tools[:len(c.tools):len(c.tools)], resultReader(c.reader))
+}
+
 func (c mcpCatalog) fits() bool {
-	b, err := json.Marshal(c.tools)
+	b, err := json.Marshal(c.listedTools())
 	return err == nil && len(b) <= mcpCatalogBytes
 }
 

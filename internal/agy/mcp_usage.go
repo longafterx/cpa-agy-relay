@@ -23,6 +23,7 @@ const (
 type mcpTurnUsage struct {
 	live             *acpSink
 	path             string
+	reader           string // local page reads do not cause client handoffs
 	before           int
 	handoffs         int
 	knownCalls       int // Client calls already covered by a previous transcript snapshot.
@@ -108,7 +109,7 @@ func (u *mcpTurnUsage) snapshot() (mcpUsageSnapshot, bool) {
 		s.usage.CacheReadTokens += row.Cache
 		s.usage.OutputTokens += row.Output
 		for _, call := range row.Calls {
-			if strings.HasPrefix(call.Name, "mcp_ide-tools_") {
+			if strings.HasPrefix(call.Name, "mcp_ide-tools_") && call.Name != "mcp_ide-tools_"+u.reader {
 				s.calls++
 			}
 		}

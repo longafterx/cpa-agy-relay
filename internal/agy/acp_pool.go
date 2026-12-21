@@ -139,6 +139,13 @@ func acquireACP(ctx context.Context, cfg Config) (*acpClient, error) {
 // retireACPExcept closes the residents of homes outside keep once their turns finish.
 func retireACPExcept(keep map[string]bool) {
 	mcpTurns.cancelExcept(keep)
+	acpConvs.Lock()
+	for ref := range acpConvs.native {
+		if !keep[ref.home] {
+			delete(acpConvs.native, ref)
+		}
+	}
+	acpConvs.Unlock()
 	var retired []*acpClient
 	acpPool.Lock()
 	for key, pending := range acpPool.starting {

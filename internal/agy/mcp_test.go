@@ -153,6 +153,12 @@ func fakeMCPAgent() error {
 				"agentCapabilities": map[string]any{"sessionCapabilities": map[string]any{"resume": struct{}{}}, "_meta": map[string]any{"antigravity": map[string]bool{"turnUsage": turnUsage}}}}
 		case "session/new", "session/resume":
 			if req.Method == "session/resume" {
+				if os.Getenv("CPA_TEST_MCP_GONE") == "1" {
+					if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32602, "message": "session not found"}}); err != nil {
+						return err
+					}
+					continue
+				}
 				var params struct{ SessionID string }
 				if err := json.Unmarshal(req.Params, &params); err != nil {
 					return err
@@ -189,6 +195,19 @@ func fakeMCPAgent() error {
 				continue
 			}
 		case "session/prompt":
+			if history := os.Getenv("CPA_TEST_MCP_HISTORY"); history != "" {
+				f, err := os.OpenFile(history, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(f, string(req.Params))
+				f.Close()
+				if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": sid, "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "fixture reply"}}}}); err != nil {
+					return err
+				}
+				result = map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 10, "outputTokens": 2}}
+				break
+			}
 			if discovery == "late" {
 				if err := writeLog(pollError); err != nil {
 					return err

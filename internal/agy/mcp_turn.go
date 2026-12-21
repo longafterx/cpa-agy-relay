@@ -18,6 +18,8 @@ import (
 
 type mcpTurn struct {
 	usage         mcpTurnUsage
+	sink          *acpSink
+	indexHistory  bool
 	pending       atomic.Bool
 	identities    map[string]toolIdentity
 	directives    string
@@ -136,6 +138,7 @@ func (t *mcpTurn) next(ctx context.Context, trace *mcpTrace, messages []chatMess
 			unknown := t.usage.unknownReasoning || t.usage.state == usagePending && usage.TotalTokens == 0
 			trace.state = t.usage.state
 			trace.denied = t.bridge.denied.Swap(0)
+			t.bridge.pages.collect(&trace.results)
 			t.pending.Store(trace.state == usagePending)
 			if err := ctx.Err(); err != nil {
 				t.cancel()
@@ -148,7 +151,7 @@ func (t *mcpTurn) next(ctx context.Context, trace *mcpTrace, messages []chatMess
 			return agyResult{
 				ConversationID: *t.sessionID.Load(), Response: segment.String(),
 				nativeMCP: true, identities: t.identities, toolCalls: call.calls,
-				trace: trace, Usage: usage, unknownReasoning: unknown,
+				trace: trace, Usage: usage, unknownReasoning: unknown, window: t.sink.window.Load(),
 			}, nil
 		case <-t.done:
 			trace.arrived = time.Now()
@@ -156,7 +159,11 @@ func (t *mcpTurn) next(ctx context.Context, trace *mcpTrace, messages []chatMess
 			t.usage.finish(&result)
 			trace.state = t.usage.state
 			trace.denied = t.bridge.denied.Swap(0)
+			t.bridge.pages.collect(&trace.results)
 			result.trace = trace
+			if t.sink != nil {
+				result.window = t.sink.window.Load()
+			}
 			if trace.state == usagePending && t.err == nil {
 				log.Printf("cpa-agy-relay: MCP final response has no confirmed new usage")
 			}
@@ -253,7 +260,7 @@ func (p *acpPlan) executeNativeMCP(
 		if err != nil {
 			return agyResult{}, err
 		}
-		content, err := w.resultContent(p.resumeNative)
+		content, index, err := w.resultContent(p.resumeNative)
 		if err != nil {
 			return agyResult{}, err
 		}
@@ -269,12 +276,41 @@ func (p *acpPlan) executeNativeMCP(
 		}
 		trace.resumed = time.Now()
 		trace.written = &w.call.written
+		// Only the winner of claim may publish pages for this invocation.
+		content, trace.results = w.turn.bridge.pages.prepare(content, w.turn.bridge.catalog.reader)
+		if index != "" && trace.results.bytes > mcpInlineBytes {
+			content[0]["text"] = index + content[0]["text"].(string)
+		}
+		w.turn.bridge.pages.noteSource(chat.Messages, p.resumeNative, w.call.wrapped, content, trace.results)
 		w.call.answer <- content
 		return w.turn.next(ctx, trace, chat.Messages, chat.requiredTool, onText)
 	}
 	trace.tier = p.nativeCatalog.tier
-	blocks, err := p.ensureFull()
+	checkpoint, release := p.takeNative(req)
+	attempt := opts
+	var pages *mcpPages
+	var blocks []acpPromptBlock
+	var err error
+	if checkpoint != nil {
+		var notice string
+		pages, notice = checkpoint.restorePages(chat.Messages, p.nativeCatalog.reader)
+		if pages != nil {
+			attempt.ConversationID = checkpoint.ref.id
+			follow := chat
+			follow.nativeContext += notice
+			blocks, p.mediaRefs, err = buildACPBlocks(follow, attempt, cfg)
+		} else {
+			release()
+			release = nil
+		}
+	}
+	if release == nil {
+		blocks, err = p.ensureFull()
+	}
 	if err != nil {
+		if release != nil {
+			release()
+		}
 		return agyResult{}, err
 	}
 	paths := p.mediaRefs // The native turn owns these until its last result.
@@ -285,9 +321,13 @@ func (p *acpPlan) executeNativeMCP(
 		identities: chat.identities, directives: chat.cacheScope(),
 		authID: req.AuthID, home: cfg.AccountHome, scope: scope,
 		resultTimeout: cfg.MCPResultTimeout,
+		indexHistory:  opts.ConversationID == "" && p.canIndexNative(req),
 		ctx:           life, cancel: cancel, text: make(chan string), done: make(chan struct{}),
 	}
 	if err := mcpTurns.start(t); err != nil {
+		if release != nil {
+			release()
+		}
 		cancel()
 		releaseMediaRefs(paths)
 		return agyResult{}, err
@@ -309,10 +349,28 @@ func (p *acpPlan) executeNativeMCP(
 			mcpTurns.finish(t)
 			close(t.done)
 		}()
-		t.result, t.err = t.run(cfg, opts, blocks, catalog, ready)
-		if t.bridge == nil && opts.ConversationID == "" && retryMCPSetup(t.err) && life.Err() == nil && ctx.Err() == nil {
-			t.result, t.err = t.run(cfg, opts, blocks, catalog, ready)
+		if release != nil {
+			defer release()
 		}
+		t.result, t.err = t.run(cfg, attempt, blocks, catalog, ready, pages)
+		if t.bridge != nil || opts.ConversationID != "" || life.Err() != nil || ctx.Err() != nil {
+			return
+		}
+		missing := release != nil && AsError(t.err).HTTPStatus == http.StatusConflict
+		if !missing && !retryMCPSetup(t.err) {
+			return
+		}
+		if release != nil {
+			// The old CLI session is unavailable. Rebuild the complete
+			// transcript before any visible event, seed or client call.
+			var more []string
+			blocks, more, t.err = buildACPBlocks(chat, opts, cfg)
+			paths = append(paths, more...)
+			if t.err != nil {
+				return
+			}
+		}
+		t.result, t.err = t.run(cfg, opts, blocks, catalog, ready, nil)
 	}()
 	select {
 	case <-ready:
@@ -327,7 +385,11 @@ func (p *acpPlan) executeNativeMCP(
 	if onPromptStart != nil {
 		onPromptStart()
 	}
-	return t.next(ctx, trace, chat.Messages, chat.requiredTool, onText)
+	result, err := t.next(ctx, trace, chat.Messages, chat.requiredTool, onText)
+	if release != nil && *t.sessionID.Load() == checkpoint.ref.id {
+		result.historyReused = lastAssistantIndex(chat.Messages) + 1
+	}
+	return result, err
 }
 
 const codeMCPCatalog = "agy_mcp_catalog_unavailable"
@@ -357,16 +419,17 @@ func (b *mcpBridge) waitForCatalog(c *acpClient, timeout time.Duration) error {
 	}
 }
 
-func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, catalog mcpCatalog, ready chan<- struct{}) (agyResult, error) {
+func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, catalog mcpCatalog, ready chan<- struct{}, restored *mcpPages) (agyResult, error) {
 	// A failed attempt may already have called tools/list. Isolate its
 	// credentials, permissions and readiness signal from the next process.
 	ctx, stop := context.WithCancel(t.ctx)
 	defer stop()
-	bridge, err := newMCPBridge(ctx, t.cancel, catalog)
+	bridge, err := newMCPBridge(ctx, t.cancel, catalog, restored)
 	if err != nil {
 		return agyResult{}, err
 	}
 	defer os.RemoveAll(bridge.dir)
+	defer bridge.pages.close()
 	c, err := startACP(ctx, cfg, "", bridge)
 	if err != nil {
 		return agyResult{}, err
@@ -379,7 +442,7 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, cata
 			release()
 		}
 	}()
-	if opts.ConversationID != "" && c.resumeMethod != "" {
+	if opts.ConversationID != "" && c.resumeMethod != "" && restored == nil {
 		var cached *acpConv
 		cached, release, err = claimConv("", cfg.AccountHome, opts.ConversationID)
 		if err != nil {
@@ -419,12 +482,14 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, cata
 	close(ready)
 	if !c.supportsTurnUsage {
 		t.usage = startMCPUsage(cfg.AccountHome, sid, opts.ConversationID != "")
+		t.usage.reader = catalog.reader
 	}
 	blocks, err = prepareACPText(t.ctx, c, sid, blocks, cfg)
 	if err != nil {
 		return agyResult{}, c.wrapErr(err)
 	}
 	sink := c.register(sid)
+	t.sink = sink
 	defer c.unregister(sid)
 	if c.supportsTurnUsage {
 		t.usage.live = sink
@@ -439,5 +504,8 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, cata
 			return t.ctx.Err()
 		}
 	})
+	if err == nil && t.indexHistory && c.resumeMethod != "" && t.ctx.Err() == nil {
+		result.checkpoint = reserveMCPCheckpoint(cfg.AccountHome, sid, &bridge.pages)
+	}
 	return result, err
 }

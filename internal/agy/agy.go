@@ -23,6 +23,9 @@ type agyUsage struct {
 
 type agyResult struct {
 	trace            *mcpTrace
+	window           *acpWindow
+	historyReused    int
+	checkpoint       *mcpCheckpoint
 	unknownReasoning bool
 	incomplete       bool
 	identities       map[string]toolIdentity

@@ -1,13 +1,98 @@
 package plugin
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/longafterx/cpa-agy-relay/internal/agy"
 )
+
+func TestAccountsDirWarning(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	setupUsage(t)
+	prevDir := agy.AuthDir()
+	t.Cleanup(func() { agy.SetAuthDir(prevDir) })
+
+	var logs bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
+	call := func(t *testing.T, method string, request any) {
+		t.Helper()
+		data, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := handleMethod(method, data, nil); err != nil {
+			t.Fatalf("%s failed: %v", method, err)
+		}
+	}
+	auth := filepath.Join(home, "auth")
+	for _, tt := range []struct {
+		name     string
+		accounts string
+		hostDir  string
+		warnings int
+	}{
+		{"same directory", auth, auth, 1},
+		{"nested directory", "~/auth/.agy-relay-accounts", auth, 1},
+		{"panel default", "", home, 1},
+		{"host confirms default", "~/.cli-proxy-api/accounts", filepath.Join(home, ".cli-proxy-api"), 1},
+		{"default siblings", "", filepath.Join(home, ".cli-proxy-api"), 0},
+		{"shared prefix", auth + "-accounts", auth, 0},
+		{"auth inside accounts", home, auth, 0},
+		{"host overrides guess", "~/.cli-proxy-api/accounts", auth, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agy.SetAuthDir("")
+			logs.Reset()
+			call(t, methodPluginRegister, lifecycleRequest{ConfigYAML: []byte("accounts_dir: " + tt.accounts)})
+			if strings.Contains(logs.String(), "accounts_dir") {
+				t.Fatalf("warned before CPA reported auth-dir: %s", logs.String())
+			}
+			req := authParseRequest{Host: hostConfigSummary{AuthDir: tt.hostDir}}
+			call(t, methodAuthParse, req)
+			call(t, methodAuthParse, req)
+			if got := strings.Count(logs.String(), "WARN"); got != tt.warnings {
+				t.Fatalf("want %d directory warnings, got %q", tt.warnings, logs.String())
+			}
+		})
+	}
+
+	t.Run("reconfigure after host reports auth-dir", func(t *testing.T) {
+		agy.SetAuthDir("")
+		logs.Reset()
+		call(t, methodPluginRegister, lifecycleRequest{})
+		call(t, methodAuthParse, authParseRequest{Host: hostConfigSummary{AuthDir: auth}})
+		cfg := lifecycleRequest{ConfigYAML: []byte("accounts_dir: ~/auth/accounts")}
+		call(t, methodPluginReconfigure, cfg)
+		call(t, methodPluginReconfigure, cfg)
+		if got := logs.String(); strings.Count(got, "WARN") != 1 || !strings.Contains(got, "accounts_dir") || !strings.Contains(got, "auth-dir") {
+			t.Fatalf("expected one warning naming both settings, got %q", got)
+		}
+	})
+
+	t.Run("explicit config still imports signed-in accounts", func(t *testing.T) {
+		agy.SetAuthDir("")
+		logs.Reset()
+		accountHome := filepath.Join(auth, "accounts", "work")
+		signInAccount(t, accountHome, "work@example.com")
+		cfg := lifecycleRequest{ConfigYAML: []byte("auth-dir: ~/auth\naccounts_dir: ~/auth/accounts")}
+		call(t, methodPluginRegister, cfg)
+		if !strings.Contains(logs.String(), "WARN") {
+			t.Fatalf("expected a warning on registration, got %q", logs.String())
+		}
+		if got := readAgyAuthFiles(t, auth)["agy-relay-work@example.com.json"]["home"]; got != accountHome {
+			t.Fatalf("imported home = %v, want %q", got, accountHome)
+		}
+	})
+}
 
 func TestErrorEnvelopeCarriesRetryAfter(t *testing.T) {
 	raw := mustErrorEnvelope(&agy.Error{Code: "agy_quota_exhausted", Message: "exhausted", HTTPStatus: http.StatusTooManyRequests, Retryable: true, RetryAfterSeconds: 90})

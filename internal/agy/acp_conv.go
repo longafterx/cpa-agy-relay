@@ -34,9 +34,10 @@ type sessionKey struct{ home, id string }
 
 var acpConvs = struct {
 	sync.Mutex
-	m    map[string]*acpConv
-	busy map[sessionKey]int
-}{m: map[string]*acpConv{}, busy: map[sessionKey]int{}}
+	m      map[string]*acpConv
+	busy   map[sessionKey]int
+	native map[sessionKey]*mcpCheckpoint
+}{m: map[string]*acpConv{}, busy: map[sessionKey]int{}, native: map[sessionKey]*mcpCheckpoint{}}
 
 // Claim by transcript or explicit ID under the same lock. A transcript miss can replay in a new
 // session, but an explicit ID must never split a conversation or attach to another in-flight turn.
@@ -48,6 +49,7 @@ func claimConv(key, home, id string) (*acpConv, func(), error) {
 		if acpConvs.busy[ref] != 0 {
 			return nil, nil, NewError(CodeRequestScoped, "This conversation is busy. Retry after the current turn.", 409)
 		}
+		delete(acpConvs.native, ref)
 		for k, conv := range acpConvs.m {
 			if conv.sessionID == id && conv.client.home == home {
 				key = k
@@ -144,6 +146,7 @@ func restoreConv(c *acpConv) {
 func dropAllConvs() {
 	acpConvs.Lock()
 	acpConvs.m = map[string]*acpConv{}
+	clear(acpConvs.native)
 	acpConvs.Unlock()
 }
 
