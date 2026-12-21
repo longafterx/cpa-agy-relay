@@ -22,7 +22,7 @@ func TestACPPromptCatalogOnToolResult(t *testing.T) {
 			catalog := fallbackTool("lookup", strings.Repeat("tool schema ", 34000))
 			req := fallbackRequest(t, []json.RawMessage{catalog}, "auto")
 			firstReply := filepath.Join(t.TempDir(), "reply")
-			if err := os.WriteFile(firstReply, mustRawText(t, `[{"name":"lookup","arguments":{"ticket":7}}]`), 0600); err != nil {
+			if err := os.WriteFile(firstReply, mustRawText(t, `[{"name":"lookup","arguments":{"ticket":7}}]`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("ACP_TEST_REPLY_FILE", firstReply)
@@ -89,7 +89,7 @@ func TestACPExplicitSessionUpdatesToolContract(t *testing.T) {
 	cfg, _, _, _ := setupFakeACP(t)
 	cfg.ACPToolTransport = "prompt"
 	reply := filepath.Join(t.TempDir(), "reply")
-	if err := os.WriteFile(reply, mustRawText(t, "ok"), 0600); err != nil {
+	if err := os.WriteFile(reply, mustRawText(t, "ok"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ACP_TEST_REPLY_FILE", reply)
@@ -145,13 +145,71 @@ func TestACPExplicitSessionUpdatesToolContract(t *testing.T) {
 			if tc.required {
 				answer = `[{"name":"lookup","arguments":{"ticket":1}}]`
 			}
-			if err = os.WriteFile(reply, mustRawText(t, answer), 0600); err != nil {
+			if err = os.WriteFile(reply, mustRawText(t, answer), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = runACP(context.Background(), plan, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestACPIncrementalCatalog(t *testing.T) {
+	cfg, _, _, _ := setupFakeACP(t)
+	cfg.ACPToolTransport = "prompt"
+	reply := filepath.Join(t.TempDir(), "reply")
+	t.Setenv("ACP_TEST_REPLY_FILE", reply)
+	setReply := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(reply, mustRawText(t, text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setReply("ok")
+	stable := fallbackTool("stable", strings.Repeat("unchanged schema ", 4500))
+	old := fallbackTool("lookup", "old schema")
+	updated := fallbackTool("lookup", "replacement schema")
+	removed := fallbackTool("archive", "revoked schema")
+	added := fallbackTool("search", "new schema")
+	opts := agyOptions{HasTools: true}
+	first, err := executeNonStreamACP(fallbackRequest(t, []json.RawMessage{stable, old, removed}, "auto"), cfg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.ConversationID = first.ConversationID
+	current := fallbackRequest(t, []json.RawMessage{stable, updated, added}, "auto")
+	plan, err := planACP(current, opts, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.release()
+	if plan.reuse == nil {
+		t.Fatal("expected a live continuation")
+	}
+	text := plan.follow[0]["text"].(string)
+	if !strings.Contains(text, `"archive"`) || !strings.Contains(text, string(updated)) || !strings.Contains(text, string(added)) ||
+		strings.Contains(text, "unchanged schema") || strings.Contains(text, "revoked schema") || strings.Contains(text, "old schema") {
+		t.Fatalf("incorrect tool update (%d bytes)", len(text))
+	}
+	full, err := plan.ensureFull()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay := full[0]["text"].(string)
+	if !strings.Contains(replay, string(stable)) || !strings.Contains(replay, string(updated)) || !strings.Contains(replay, string(added)) || strings.Contains(replay, "revoked schema") {
+		t.Fatal("reopening a session requires the complete current catalog")
+	}
+	t.Logf("full %d bytes, incremental %d bytes", len(replay), len(text))
+	setReply(`[{"name":"stable","arguments":{"ticket":9007199254740993}}]`)
+	result, err := runACP(context.Background(), plan, nil, nil, nil)
+	if err != nil || len(result.toolCalls) != 1 || result.toolCalls[0].Function.Name != "stable" {
+		t.Fatalf("unchanged tool no longer usable: %v", err)
+	}
+	plan.release()
+	setReply(`[{"name":"archive","arguments":{"ticket":9007199254740993}}]`)
+	if result, err := executeNonStreamACP(current, cfg, opts); err == nil || len(result.toolCalls) != 0 {
+		t.Fatal("revoked call was not rejected")
 	}
 }
 

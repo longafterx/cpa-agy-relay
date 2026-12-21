@@ -847,11 +847,11 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 	if onPromptStart != nil {
 		onPromptStart()
 	}
-	catalogKey := plan.promptToolKey
+	catalog := plan.promptCatalog
 	if cfg.MaxPromptBytes == 0 && len(blocks[0]["text"].(string)) > acpTextBudget {
 		// With splitting disabled agy can truncate long input. A successful
 		// answer alone cannot confirm that it retained the complete catalog.
-		catalogKey = ""
+		catalog = nil
 	}
 	blocks, err := prepareACPText(ctx, c, sessionID, blocks, cfg)
 	if err != nil {
@@ -869,7 +869,10 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 		return result, nil, err, retryable && !isModelDiscoveryError(err)
 	}
 	c.unregister(sessionID)
-	return result, &acpConv{client: c, sessionID: sessionID, info: info, promptToolKey: catalogKey}, nil, false
+	if catalog != nil && cfg.ACPToolTransport == "prompt" && catalog.definitions == nil {
+		catalog.index(plan.chatReq.Tools)
+	}
+	return result, &acpConv{client: c, sessionID: sessionID, info: info, promptCatalog: catalog}, nil, false
 }
 
 // runACPTurn sends one prompt on an open session and streams its reply through onDelta.

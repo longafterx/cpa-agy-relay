@@ -93,6 +93,8 @@ func buildChatPromptWithAttachments(req turnRequest, convID, workdir string, att
 	// from the tail, so a trailing instruction block is the first thing to be lost.
 	if req.promptToolNotice != "" {
 		b.WriteString(req.promptToolNotice)
+	} else if req.promptToolUpdate != "" {
+		b.WriteString(req.promptToolUpdate)
 	} else if len(req.Tools) > 0 && !req.nativeTools {
 		if convID != "" {
 			b.WriteString("The following client tool contract supersedes any earlier one for this turn.\n")

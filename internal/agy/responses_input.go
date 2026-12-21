@@ -29,6 +29,7 @@ type turnRequest struct {
 	nativeTools, requiredTool bool
 	nativeContext             string
 	promptToolNotice          string // Set only on the render copy for a known live session.
+	promptToolUpdate          string // Unlike a reminder, definitions must pass the inline size check.
 	hostedWebSearch           bool
 }
 
@@ -91,9 +92,11 @@ func decodeResponses(raw []byte) (turnRequest, error) {
 	if w.Previous != "" {
 		return t, inputError("previous_response_id requires stored Responses; send input history or an AgyRelay conversation_id")
 	}
-	t = turnRequest{Model: w.Model, metadata: w.Metadata, Instructions: w.Instructions, ReasoningEffort: w.Reasoning.Effort,
+	t = turnRequest{
+		Model: w.Model, metadata: w.Metadata, Instructions: w.Instructions, ReasoningEffort: w.Reasoning.Effort,
 		conversationFields: w.conversationFields, ReplaySummary: w.Summary, ToolChoice: w.Choice,
-		parallel: w.Parallel, maxOutput: w.MaxOutput, identities: make(map[string]toolIdentity)}
+		parallel: w.Parallel, maxOutput: w.MaxOutput, identities: make(map[string]toolIdentity),
+	}
 	if w.MaxOutput < 0 {
 		return t, inputError("max_output_tokens must be positive")
 	}
