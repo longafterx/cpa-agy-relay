@@ -93,9 +93,11 @@ func buildChatPromptWithAttachments(req turnRequest, convID, workdir string, att
 	// from the tail, so a trailing instruction block is the first thing to be lost.
 	if req.promptToolNotice != "" {
 		b.WriteString(req.promptToolNotice)
+	} else if req.promptToolUpdate != "" {
+		b.WriteString(req.promptToolUpdate)
 	} else if len(req.Tools) > 0 && !req.nativeTools {
 		if convID != "" {
-			b.WriteString("The following client tool contract supersedes any earlier one for this turn.\n")
+			b.WriteString(replaceToolInstruction)
 		}
 		writeToolInstruction(&b, req.Tools, req.requiredTool)
 	}
@@ -142,7 +144,10 @@ func buildChatPromptWithAttachments(req turnRequest, convID, workdir string, att
 	return b.String(), nil
 }
 
-const requiredToolInstruction = "For this turn you must return a tool call using one of the listed tools.\n"
+const (
+	replaceToolInstruction  = "The following client tool contract supersedes any earlier one for this turn.\n"
+	requiredToolInstruction = "For this turn you must return a tool call using one of the listed tools.\n"
+)
 
 // writeToolInstruction renders the client-side tool calling contract.
 func writeToolInstruction(b *strings.Builder, tools []json.RawMessage, required bool) {
