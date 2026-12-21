@@ -112,7 +112,7 @@ The plugin sends images to agy as ACP image blocks.
 
 For Responses requests, use `input_file` with `filename` and `file_data` for PDFs, `input_audio` with `input_audio.data` and `input_audio.format` for audio, and `input_video` with `video_url` for video. Use base64 data URLs for PDFs and video and plain base64 for audio.
 
-The relay sends audio as an ACP `audio` block when `agy` advertises `audio`, and documents and video as embedded `resource` blocks when it advertises `embeddedContext`. Otherwise it sends a local `resource_link`, which some models cannot read. The relay stages these files in its private media cache. Each file can contain up to 100 MiB of decoded data, with a 256 MiB total for embedded attachments per prompt. Model and gateway limits may be lower.
+The relay sends audio as an ACP `audio` block when `agy` advertises `audio`, and documents and video as embedded `resource` blocks when it advertises `embeddedContext`. Otherwise it sends a local `resource_link`, which some models cannot read. The relay stages these files in its private media cache. Each file can contain up to 100 MiB of decoded data, with a 256 MiB total for embedded attachments per prompt. Repeated references count each time. The relay verifies embedded attachments before sending the first text segment. Model and gateway limits may be lower.
 
 ### Client-Side Tool Calling
 

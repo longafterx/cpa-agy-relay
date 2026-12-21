@@ -2,6 +2,7 @@ package agy
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,12 +28,18 @@ type acpPromptCapabilities struct {
 
 // A replay may select another resident. Keep the plan's staged links intact
 // and choose the wire format only after that resident has initialized.
-func (caps acpPromptCapabilities) encodeMedia(blocks []acpPromptBlock) ([]acpPromptBlock, error) {
+func (caps acpPromptCapabilities) encodeMedia(ctx context.Context, blocks []acpPromptBlock) ([]acpPromptBlock, error) {
 	var out []acpPromptBlock
+	// A repeated URI shares one verified snapshot but consumes its full
+	// decoded size on the wire each time.
+	loaded := make(map[string][]byte)
 	remaining := acpMediaCacheMaxBytes
 	for i, block := range blocks {
 		if block["type"] != "resource_link" {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		mimeType := block["mimeType"].(string)
 		audio := strings.HasPrefix(mimeType, "audio/")
@@ -39,9 +47,16 @@ func (caps acpPromptCapabilities) encodeMedia(blocks []acpPromptBlock) ([]acpPro
 			continue
 		}
 		uri := block["uri"].(string)
-		data, err := readStagedMedia(strings.TrimPrefix(uri, "file://"), remaining)
-		if err != nil {
-			return nil, err
+		data, ok := loaded[uri]
+		if !ok {
+			var err error
+			data, err = readStagedMedia(ctx, strings.TrimPrefix(uri, "file://"), remaining)
+			if err != nil {
+				return nil, err
+			}
+			loaded[uri] = data
+		} else if len(data) > remaining {
+			return nil, attachmentTooLarge()
 		}
 		remaining -= len(data)
 		if out == nil {
@@ -59,26 +74,53 @@ func (caps acpPromptCapabilities) encodeMedia(blocks []acpPromptBlock) ([]acpPro
 	return out, nil
 }
 
-func readStagedMedia(path string, remaining int) ([]byte, error) {
+func attachmentTooLarge() error {
+	return NewError(CodeRequestScoped, "invalid or oversized ACP attachment", http.StatusRequestEntityTooLarge)
+}
+
+func stagedMediaError() error {
+	// The underlying filesystem error may contain the private workdir.
+	return NewError(CodeRequestScoped, "staged attachment unavailable or changed. Please resend the attachment", http.StatusInternalServerError)
+}
+
+func readStagedMedia(ctx context.Context, path string, remaining int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, stagedMediaError()
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil {
-		return nil, err
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, stagedMediaError()
 	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > int64(min(remaining, acpMediaMaxBytes)) {
-		return nil, NewError(CodeRequestScoped, "invalid or oversized ACP attachment", http.StatusRequestEntityTooLarge)
+	if info.Size() > int64(min(remaining, acpMediaMaxBytes)) {
+		return nil, attachmentTooLarge()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	data := make([]byte, info.Size())
-	if _, err := io.ReadFull(f, data); err != nil {
+	hash := sha256.New()
+	// Bound the work between cancellation checks even for one large file.
+	for chunk := range slices.Chunk(data, 1<<20) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if _, err := io.ReadFull(f, chunk); err != nil {
+			invalidateStagedMedia(path, info)
+			return nil, stagedMediaError()
+		}
+		hash.Write(chunk)
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(data)
-	if !strings.HasPrefix(filepath.Base(path), hex.EncodeToString(sum[:12])+".") {
-		return nil, fmt.Errorf("staged attachment content changed")
+	if len(data) == 0 || !strings.HasPrefix(filepath.Base(path), hex.EncodeToString(hash.Sum(nil)[:12])+".") {
+		invalidateStagedMedia(path, info)
+		return nil, stagedMediaError()
 	}
 	return data, nil
 }
@@ -93,20 +135,45 @@ const (
 	pcm16SampleRate        = 16000
 )
 
+type mediaRef struct {
+	count   int
+	invalid os.FileInfo
+}
+
 var (
 	mediaCacheMu   sync.Mutex
-	activeMediaRef = map[string]int{}
+	activeMediaRef = map[string]mediaRef{}
 )
 
+// Stop reusing the damaged file immediately. Keep the path available to
+// other holders until the last release or an atomic replacement by stageMedia.
+func invalidateStagedMedia(path string, info os.FileInfo) {
+	mediaCacheMu.Lock()
+	defer mediaCacheMu.Unlock()
+	ref := activeMediaRef[path]
+	if current, err := os.Lstat(path); err == nil && ref.count > 0 && os.SameFile(current, info) {
+		ref.invalid = info
+		activeMediaRef[path] = ref
+	}
+}
+
 func acquireMediaRefLocked(path string) {
-	activeMediaRef[path]++
+	// Called only after a healthy hit or a successful atomic replacement.
+	activeMediaRef[path] = mediaRef{count: activeMediaRef[path].count + 1}
 }
 
 func releaseOneMediaRefLocked(path string) {
-	if activeMediaRef[path] <= 1 {
-		delete(activeMediaRef, path)
-	} else {
-		activeMediaRef[path]--
+	ref := activeMediaRef[path]
+	ref.count--
+	if ref.count > 0 {
+		activeMediaRef[path] = ref
+		return
+	}
+	delete(activeMediaRef, path)
+	if ref.invalid != nil {
+		if current, err := os.Lstat(path); err == nil && os.SameFile(current, ref.invalid) {
+			_ = os.Remove(path)
+		}
 	}
 }
 
@@ -223,7 +290,10 @@ func acpMediaBlock(block map[string]any, workdir string, requestKeep map[string]
 	}
 	path, err := stageMedia(data, mimeType, name, workdir, requestKeep)
 	if err != nil {
-		return nil, "", err
+		if AsError(err).Code == CodeRequestScoped {
+			return nil, "", err
+		}
+		return nil, "", stagedMediaError()
 	}
 	if requestKeep != nil {
 		requestKeep[path] = true
@@ -376,7 +446,8 @@ func stageMedia(data []byte, mimeType, name, workdir string, requestKeep map[str
 	}
 
 	now := time.Now()
-	if _, err := os.Stat(path); err == nil {
+	info, statErr := os.Lstat(path)
+	if statErr == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) && activeMediaRef[path].invalid == nil {
 		_ = os.Chtimes(path, now, now)
 		acquireMediaRefLocked(path)
 		if err := evictMediaCacheLocked(dir, path, requestKeep, now); err != nil {
@@ -411,7 +482,7 @@ func stageMedia(data []byte, mimeType, name, workdir string, requestKeep map[str
 	acquireMediaRefLocked(path)
 	if err := evictMediaCacheLocked(dir, path, requestKeep, now); err != nil {
 		releaseOneMediaRefLocked(path)
-		if !requestKeep[path] && activeMediaRef[path] == 0 {
+		if !requestKeep[path] && activeMediaRef[path].count == 0 {
 			_ = os.Remove(path)
 		}
 		return "", err
@@ -435,7 +506,7 @@ func evictMediaCacheLocked(dir, keepPath string, requestKeep map[string]bool, no
 		return nil
 	}
 	isProtected := func(p string) bool {
-		return p == keepPath || requestKeep[p] || activeMediaRef[p] > 0
+		return p == keepPath || requestKeep[p] || activeMediaRef[p].count > 0
 	}
 	var evictable []cachedMediaFile
 	var totalBytes int64

@@ -150,7 +150,11 @@ func fakeMCPAgent() error {
 		switch req.Method {
 		case "initialize":
 			result = map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"version": "1.5.20"},
-				"agentCapabilities": map[string]any{"sessionCapabilities": map[string]any{"resume": struct{}{}}, "_meta": map[string]any{"antigravity": map[string]bool{"turnUsage": turnUsage}}}}
+				"agentCapabilities": map[string]any{
+					"promptCapabilities":  map[string]bool{"audio": true, "embeddedContext": true},
+					"sessionCapabilities": map[string]any{"resume": struct{}{}},
+					"_meta":               map[string]any{"antigravity": map[string]bool{"turnUsage": turnUsage}},
+				}}
 		case "session/new", "session/resume":
 			if req.Method == "session/resume" {
 				if os.Getenv("CPA_TEST_MCP_GONE") == "1" {

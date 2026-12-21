@@ -442,6 +442,12 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, cata
 			release()
 		}
 	}()
+	// Resolve the wire format for this process before claiming a session,
+	// publishing readiness or sending even the first text prefix.
+	blocks, err = c.promptCaps.encodeMedia(ctx, blocks)
+	if err != nil {
+		return agyResult{}, err
+	}
 	if opts.ConversationID != "" && c.resumeMethod != "" && restored == nil {
 		var cached *acpConv
 		cached, release, err = claimConv("", cfg.AccountHome, opts.ConversationID)

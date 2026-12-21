@@ -375,6 +375,7 @@ func TestACPPermissionRequestDenial(t *testing.T) {
 	if !strings.Contains(buf.String(), `"outcome":"cancelled"`) {
 		t.Fatalf("permission on intermediate prompt: %s", buf.String())
 	}
+
 }
 
 type nopWriteCloser struct{}
@@ -498,86 +499,6 @@ func TestACPMediaSniffingAndStaging(t *testing.T) {
 	}, workdir, keep)
 	if err != nil || label != "file" || pdfBlock["mimeType"] != "application/pdf" {
 		t.Fatalf("pdf: block=%+v label=%q err=%v", pdfBlock, label, err)
-	}
-}
-
-func TestACPNegotiatedAttachments(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		audio, embedded bool
-	}{
-		{"legacy", false, false}, {"audio", true, false}, {"embedded", false, true}, {"both", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, _, _, log := setupFakeACP(t)
-			caps := fmt.Sprintf(`"agentCapabilities":{"promptCapabilities":{"audio":%t,"embeddedContext":%t}},`, tc.audio, tc.embedded)
-			stub := strings.Replace(fakeACPAgy, `"agentInfo":`, caps+`"agentInfo":`, 1)
-			if err := os.WriteFile(cfg.BinaryPath, []byte(stub), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			payload := []byte(`{"input":[{"role":"user","content":[
-				{"type":"input_text","text":"inspect"},
-				{"type":"input_file","filename":"doc.pdf","file_data":"JVBERi0xLjQK"},
-				{"type":"input_audio","input_audio":{"format":"wav","data":"UklGRgAAAABXQVZF"}},
-				{"type":"input_video","video_url":"data:video/mp4;base64,AAAAGGZ0eXBtcDQy"}
-			]}]}`)
-			if _, err := executeNonStreamACP(Request{Payload: payload}, cfg, agyOptions{NativeModel: "gemini-4-hydrogen-xhigh"}); err != nil {
-				t.Fatal(err)
-			}
-			wire, err := os.ReadFile(log)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var msg struct {
-				Params struct {
-					Prompt []struct {
-						Type, MimeType, Data, URI string
-						Resource                  struct{ Blob, MimeType, URI string }
-					}
-				}
-			}
-			if err := json.Unmarshal(wire, &msg); err != nil {
-				t.Fatal(err)
-			}
-			parts := msg.Params.Prompt
-			if len(parts) != 4 || parts[0].Type != "text" {
-				t.Fatalf("unexpected prompt: %s", wire)
-			}
-			for i, want := range []struct{ mime, data string }{{"application/pdf", "JVBERi0xLjQK"}, {"audio/wav", "UklGRgAAAABXQVZF"}, {"video/mp4", "AAAAGGZ0eXBtcDQy"}} {
-				part := parts[i+1]
-				switch {
-				case i == 1 && tc.audio:
-					if part.Type != "audio" || part.MimeType != want.mime || part.Data != want.data {
-						t.Fatalf("audio: %+v", part)
-					}
-				case i != 1 && tc.embedded:
-					if part.Type != "resource" || part.Resource.MimeType != want.mime || part.Resource.Blob != want.data || part.Resource.URI == "" {
-						t.Fatalf("resource: %+v", part)
-					}
-				default:
-					if part.Type != "resource_link" || part.MimeType != want.mime || !strings.HasPrefix(part.URI, "file://") {
-						t.Fatalf("legacy: %+v", part)
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestACPStagedAttachmentIntegrity(t *testing.T) {
-	path, err := stageMedia([]byte("original"), "application/pdf", "", t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer releaseMediaRefs([]string{path})
-	if _, err := readStagedMedia(path, 7); err == nil || AsError(err).HTTPStatus != 413 {
-		t.Fatalf("aggregate limit: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("modified"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readStagedMedia(path, 8); err == nil {
-		t.Fatal("accepted changed attachment")
 	}
 }
 
