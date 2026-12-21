@@ -166,7 +166,7 @@ plugins:
 | `max_prompt_action` | `split` | `split` 接受长提示词，`error` 对超过字节上限的请求返回 HTTP 413。上限非零时，两者都会对超过 112 KiB 的已接受文本分段。 |
 | `stream_keepalive_interval` | `15s` | `agy` 开始处理一轮请求后，等待期间按此间隔发送内容为 `""` 的流式增量，避免客户端或反向代理空闲超时。最短 `15s`，`0s` 关闭。 |
 | `conv_debug_file` | 空 | 记录 ACP 会话指纹查找与保存过程的 JSONL 文件路径。日志含消息片段，建议只在短时排障时开启。 |
-| `accounts_dir` | 空 | 每个账号各占一个子目录。在面板添加账号时，留空会使用 `~/.agy-relay-accounts`。详见[多账号管理](#多账号管理)。 |
+| `accounts_dir` | 空 | 每个账号各占一个子目录。面板添加账号时默认使用 `~/.agy-relay-accounts`。请放在 CPA 的 `auth-dir` 之外。详见[多账号管理](#多账号管理)。 |
 
 ### ACP 如何发送长提示词
 
@@ -215,6 +215,10 @@ CPA 额度页加载和手动刷新都会调用 `quota.fetch`。插件每次都�
 ## 多账号管理
 
 `agy` 把登录状态、设置和会话保存在 `$HOME/.gemini/antigravity-cli` 中。多个账号需要各自独立的主目录。CPA 选定账号后，插件使用该账号的 `HOME` 启动 `agy`。Windows 上还会设置 `USERPROFILE`。
+
+**不要将 `accounts_dir` 设为 CPA 的 `auth-dir` 或其子目录。** CPA 会递归扫描其中的 JSON 文件，可能把 `agy` 的内部文件识别为 OAuth 账号，导致面板多出 `module` 或 `Unknown` 条目。AgyRelay 检测到目录冲突时只记录警告，不会自动移动文件。
+
+使用 Docker 或 Oh My CPA 时，两个目录可以共用一个持久化卷。例如，将 `auth-dir` 设为 `/data/auth`，将 `accounts_dir` 设为 `/data/agy-accounts`。迁移已有账号时，先停止 CPA，移动各个 `agy` 账号主目录，修改 `accounts_dir`，并更新 `auth-dir` 下对应 `agy-relay-*.json` 文件中的 `home` 路径，再启动 CPA。
 
 ### 在管理面板中添加账号
 
@@ -306,6 +310,23 @@ plugins:
 | `mcp.emit_ms` | 工具或最终结果到达后，完成用量核对和响应组装或发送。 |
 | `mcp.first_frame_ms` | 从请求进入插件到 CPA 首次成功接收流式事件，可能是保活帧。此值和其他阶段有重叠。 |
 
+### 大工具结果与上下文占用
+
+AGY 1.5.31 会把超过 10,240 字节的工具文本转存为服务器文件。原生 MCP 在写回前按 UTF-8 字节检查合并后的文本，计入换行和批次标签。阈值内原样交付，超出时返回首尾预览和随机结果 ID。媒体单独传递。批次预览列出每个子结果的偏移量。
+
+模型通过 `relay_read_result` 读取遗漏部分，提供 `result_id`、字节偏移 `offset` 和可选的 `limit`（4 至 8,192 字节）。读取下一页使用返回的 `next_offset`，直到 `eof=true`。若客户端已有同名工具，插件为分页工具另选名称。分页只读已交付的文本，不能读取路径、执行命令或代替客户端必选工具。
+
+每条活跃链最多保留 8 MiB 结果文本，容量不足时先淘汰最早的结果。ID 在 5 分钟后或本轮结束时失效。单份结果超过上限会明确提示截断，无法分页。下列指标只发往支持 `usage_measurements` 的 CPA，不写入客户端正文。
+
+| 指标 | 含义 |
+| --- | --- |
+| `mcp.result_bytes` | 单项或整批合并后的文本字节数。 |
+| `mcp.result_paged`、`mcp.result_truncated` | 可分页和无法保留全文的结果次数。 |
+| `mcp.result_evicted`、`mcp.result_page_reads`、`mcp.result_page_errors` | 因容量淘汰的结果数、成功读取次数和失败次数。 |
+| `acp.context_used`、`acp.context_size` | AGY 最近一次有效上报的已用和总窗口 token 数。 |
+| `acp.context_usage_bps` | 窗口占用率，7,500 表示 75%。压缩后可以下降，不计入账单，也不会触发自动压缩。 |
+| `acp.history_reused` | 本次复用的历史消息数。 |
+
 ### 多工具交付
 
 将下面两项写入插件配置即可启用批量交付。默认关闭 `mcp_batch`。客户端还需明确发送 `parallel_tool_calls: true`。指定单个工具、禁止并行或省略并行字段时，仅支持单项。依赖前一项结果的操作和工具发现应单独调用。
@@ -326,14 +347,14 @@ plugins:
 
 ```sh
 make mcp-relay
-AGY_MCP_PROBE_BIN="$(command -v agy)" go test -tags 'mcp_embed mcp_probe' -run '^TestMCPBatchDelivery$' -count=1 -v -timeout 60s ./internal/agy
+AGY_MCP_PROBE_BIN="$(command -v agy)" go test -tags 'mcp_embed mcp_probe' -run '^TestMCP(Batch|Page)Delivery$' -count=1 -v -timeout 90s ./internal/agy
 ```
 
 探测测试让模拟模型一次生成 7 个工具请求，暂留首个结果 1.2 秒。如果此时第二个调用已经到达，测试会提示重新评估批量交付能力。正常转发过程中没有这段等待。
 
 ### 大目录的三级处理
 
-先应用 `tool_choice` 和客户端延迟加载规则，再按完整 MCP 工具列表序列化后的字节数选择路径。三级均使用独立的 MCP 进程和同一套权限检查。
+先应用 `tool_choice` 和客户端延迟加载规则，再按包含分页入口的完整 MCP 工具列表序列化后的字节数选择路径。三级均使用独立的 MCP 进程和同一套权限检查。
 
 1. **完整目录**不超过 54,000 字节时，直接注册原生 MCP 工具。
 2. **精简目录**将顶层描述按工具名完整放入上下文。原生 MCP 保留工具名和参数结构，包括字段说明与枚举值。
@@ -344,6 +365,8 @@ AGY_MCP_PROBE_BIN="$(command -v agy)" go test -tags 'mcp_embed mcp_probe' -run '
 客户端可通过 Responses 或 Chat Completions 接口带回结果。服务端保持原来的 `agy` 请求，收到结果后继续生成。
 单项或整批共用一次 `mcp_result_timeout`，默认 **5 分钟**，涵盖客户端审批、执行和上下文压缩。整条链受 `request_timeout` 限制，最多同时保留 **4 条**活跃链。若压缩后只剩摘要、原调用 ID 已丢失，插件无法恢复该调用，也不会猜测结果归属。目录变化时，重放需要提供匹配的原始历史及工具调用。
 本轮回答结束后，专用进程退出。下一轮带工具的用户请求会重新启动进程。普通 ACP 请求可复用常驻进程。
+
+无显式会话 ID 时，插件在内存中保留最多 256 条可单次认领的会话引用、历史指纹和分页消息位置，有效期 30 分钟。账号、客户端凭据、模型、指令、工具、并行调用设置和历史全部匹配时，新进程恢复原 CLI 会话，只发送新增用户消息和当前指令。客户端仍需提交完整历史。插件从当次提交的文本重新生成分页 ID，不保留上一轮结果正文。历史变化、无法完整重建分页或旧会话消失时，插件会在发送提示词前改用完整历史。显式会话 ID 仍按指定会话处理。
 
 ## 工作目录与权限
 

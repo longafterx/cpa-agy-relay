@@ -57,9 +57,10 @@ type mcpBridge struct {
 	gate       mcpgate.Hook
 	approved   mcpgate.Tool
 	denied     atomic.Int64
+	pages      mcpPages
 }
 
-func newMCPBridge(ctx context.Context, abort context.CancelFunc, catalog mcpCatalog) (*mcpBridge, error) {
+func newMCPBridge(ctx context.Context, abort context.CancelFunc, catalog mcpCatalog, pages *mcpPages) (*mcpBridge, error) {
 	dir, err := guardedWorkdir(true)
 	if err != nil {
 		return nil, err
@@ -77,6 +78,12 @@ func newMCPBridge(ctx context.Context, abort context.CancelFunc, catalog mcpCata
 	b := &mcpBridge{
 		ctx: ctx, abort: abort, catalog: catalog, listener: l, dir: dir,
 		token: mcpSecret(32), listed: make(chan struct{}), calls: make(chan *mcpInvocation),
+	}
+	if pages != nil {
+		// Transfer the prebuilt data before publishing the bridge. Every
+		// attempt owns its own lock and counters, including empty bridges.
+		b.pages.entries, b.pages.bytes, b.pages.sources = pages.entries, pages.bytes, pages.sources
+		pages.entries, pages.bytes, pages.sources = nil, 0, nil
 	}
 	go b.serve()
 	return b, nil
@@ -174,7 +181,7 @@ func (b *mcpBridge) approve(id string, titles ...string) bool {
 			continue
 		}
 		for _, name := range match[1:] {
-			if b.catalog.exposed(name) {
+			if b.catalog.exposed(name) || (name != "" && name == b.catalog.reader) {
 				if id != "" && len(id) <= mcpgate.MaxIDBytes {
 					b.approved = mcpgate.Tool{ID: id, Name: mcpgate.Prefix + name}
 				}
@@ -259,7 +266,7 @@ func (b *mcpBridge) serveConn(conn net.Conn) {
 		case "ping":
 			reply(msg.ID, struct{}{}, 0, "")
 		case "tools/list":
-			if reply(msg.ID, map[string]any{"tools": b.catalog.tools}, 0, "") {
+			if reply(msg.ID, map[string]any{"tools": b.catalog.listedTools()}, 0, "") {
 				b.listOnce.Do(func() { close(b.listed) })
 			}
 		case "tools/call":
@@ -269,6 +276,15 @@ func (b *mcpBridge) serveConn(conn net.Conn) {
 			}
 			if json.Unmarshal(msg.Params, &p) != nil || !b.active.Load() {
 				reply(msg.ID, nil, -32602, "tool unavailable for this prompt")
+				continue
+			}
+			if p.Name != "" && p.Name == b.catalog.reader {
+				b.approvedStep(p.Name)
+				text, err := b.pages.read(p.Arguments)
+				if err != nil {
+					text = err.Error()
+				}
+				reply(msg.ID, map[string]any{"isError": err != nil, "content": []map[string]string{{"type": "text", "text": text}}}, 0, "")
 				continue
 			}
 			calls, err := b.catalog.expand(p.Name, p.Arguments)

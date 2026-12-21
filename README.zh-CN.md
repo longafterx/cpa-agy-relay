@@ -43,6 +43,8 @@ make build
 
 找不到路径时，在运行 CPA 的环境中执行 `command -v agy`。Docker 部署可运行 `docker exec <CPA容器名> sh -c 'command -v agy'`。如果没有输出，请确认 CLI 的安装位置；填入容器内可以执行的文件路径。`workdir` 初次登录可以留空。ACP 会话使用独立临时目录。
 
+使用 Docker 或 Oh My CPA 时，建议将 `accounts_dir` 和 CPA 的 `auth-dir` 挂载为同级目录，避免 CPA 把 `agy` 的内部 JSON 文件识别为账号。参见[目录配置与迁移](docs/reference.zh-CN.md#多账号管理)。
+
 ## 3. 在账号页登录 Google
 
 使用同一站点的 CPA 管理面板，并在登录面板时勾选 **记住密码**，这样插件账号页才能读取管理登录信息。

@@ -25,14 +25,26 @@ type mcpTrace struct {
 	written                          *atomic.Pointer[time.Time]
 	state                            mcpUsageState
 	denied                           int64
+	results                          mcpResultStats
 }
 
 func (r agyResult) measurements(now time.Time) []UsageMeasurement {
+	var values []UsageMeasurement
+	if w := r.window; w != nil {
+		values = append(values,
+			UsageMeasurement{"acp.context_used", w.used, "tokens"},
+			UsageMeasurement{"acp.context_size", w.size, "tokens"},
+			UsageMeasurement{"acp.context_usage_bps", w.used * 10000 / w.size, "basis_points"},
+		)
+	}
+	if r.historyReused > 0 {
+		values = append(values, UsageMeasurement{"acp.history_reused", int64(r.historyReused), "messages"})
+	}
 	m := r.trace
 	if m == nil || m.state == "" {
-		return nil
+		return values
 	}
-	values := []UsageMeasurement{{"mcp." + string(m.state), 1, "requests"}}
+	values = append(values, UsageMeasurement{"mcp." + string(m.state), 1, "requests"})
 	if m.tier != "" {
 		values = append(values, UsageMeasurement{"mcp.catalog_" + m.tier, 1, "turns"})
 	}
@@ -47,6 +59,18 @@ func (r agyResult) measurements(now time.Time) []UsageMeasurement {
 	}
 	if m.denied > 0 {
 		values = append(values, UsageMeasurement{"mcp.builtin_denied", m.denied, "calls"})
+	}
+	for _, measurement := range []UsageMeasurement{
+		{"mcp.result_bytes", m.results.bytes, "bytes"},
+		{"mcp.result_paged", m.results.paged, "results"},
+		{"mcp.result_truncated", m.results.truncated, "results"},
+		{"mcp.result_evicted", m.results.evicted, "results"},
+		{"mcp.result_page_reads", m.results.reads, "calls"},
+		{"mcp.result_page_errors", m.results.misses, "calls"},
+	} {
+		if measurement.Value > 0 {
+			values = append(values, measurement)
+		}
 	}
 	if m.start.IsZero() || m.planned.IsZero() || m.arrived.IsZero() {
 		return values

@@ -49,6 +49,7 @@ To prevent command injection, binary substitution, or PATH manipulation attacks:
 
 - Forwarded ACP sessions use private working directories, disable default customizations and ignore the legacy `dangerously_skip_permissions` switch. The plugin checks the pre-tool hook configuration before sending prompts. Prompt mode denies native tools. MCP permissions are limited to the active client catalog.
 - The optional batch wrapper validates the filtered tool names and argument schemas before delivery. Only the client executes actions. Batch IDs expire together and can be claimed once by the originating account and client.
+- The bridge-local result reader accepts only a random handle and byte range. It cannot access paths, URLs or another bridge. It is excluded from client dispatch and batch targets. Handles expire after five minutes or at turn end. Only an exact history match can issue new handles from resubmitted text. The history index holds fingerprints, session references and message positions in memory.
 - Hook enforcement depends on the CLI. Use a least-privileged service account and restrict access to the host.
 - **Sandbox Mode**: When `sandbox: true` is configured in `config.yaml`, the `--sandbox` flag is passed to `agy`, enforcing strict workspace boundaries on internal tool execution.
 

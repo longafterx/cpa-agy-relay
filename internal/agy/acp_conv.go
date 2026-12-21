@@ -27,16 +27,17 @@ type acpConv struct {
 	info          acpSessionInfo
 	lastUsed      time.Time
 	cacheKey      string
-	promptToolKey string
+	promptCatalog *promptCatalog
 }
 
 type sessionKey struct{ home, id string }
 
 var acpConvs = struct {
 	sync.Mutex
-	m    map[string]*acpConv
-	busy map[sessionKey]int
-}{m: map[string]*acpConv{}, busy: map[sessionKey]int{}}
+	m      map[string]*acpConv
+	busy   map[sessionKey]int
+	native map[sessionKey]*mcpCheckpoint
+}{m: map[string]*acpConv{}, busy: map[sessionKey]int{}, native: map[sessionKey]*mcpCheckpoint{}}
 
 // Claim by transcript or explicit ID under the same lock. A transcript miss can replay in a new
 // session, but an explicit ID must never split a conversation or attach to another in-flight turn.
@@ -48,6 +49,7 @@ func claimConv(key, home, id string) (*acpConv, func(), error) {
 		if acpConvs.busy[ref] != 0 {
 			return nil, nil, NewError(CodeRequestScoped, "This conversation is busy. Retry after the current turn.", 409)
 		}
+		delete(acpConvs.native, ref)
 		for k, conv := range acpConvs.m {
 			if conv.sessionID == id && conv.client.home == home {
 				key = k
@@ -144,6 +146,7 @@ func restoreConv(c *acpConv) {
 func dropAllConvs() {
 	acpConvs.Lock()
 	acpConvs.m = map[string]*acpConv{}
+	clear(acpConvs.native)
 	acpConvs.Unlock()
 }
 
@@ -157,7 +160,7 @@ type acpPlan struct {
 	follow        []acpPromptBlock
 	reuse         *acpConv
 	scope         string
-	promptToolKey string
+	promptCatalog *promptCatalog
 	chatReq       turnRequest
 	opts          agyOptions
 	cfg           Config
@@ -224,11 +227,8 @@ func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
 		// Hash the effective, ordered definitions once for both transcript lookup
 		// and explicit session IDs. Scope includes the current Responses directives.
 		catalogKey := convKey(plan.scope, chatReq.Tools, nil)
+		plan.promptCatalog = &promptCatalog{key: catalogKey, scope: sha256.Sum256([]byte(plan.scope)), required: chatReq.requiredTool}
 		plan.scope += "\x00" + catalogKey
-		plan.promptToolKey = catalogKey
-		if chatReq.requiredTool {
-			plan.promptToolKey += ":required"
-		}
 	}
 
 	var key string
@@ -250,8 +250,10 @@ func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
 		return nil, err
 	}
 	if key != "" && plan.debug != "" {
-		convDebug(plan.debug, map[string]any{"event": "lookup", "key": key[:12], "hit": plan.reuse != nil, "n": len(chatReq.Messages),
-			"tools": len(chatReq.Tools), "scope": plan.scope, "src": req.SourceFormat, "msgs": describeMessages(history)})
+		convDebug(plan.debug, map[string]any{
+			"event": "lookup", "key": key[:12], "hit": plan.reuse != nil, "n": len(chatReq.Messages),
+			"tools": len(chatReq.Tools), "scope": plan.scope, "src": req.SourceFormat, "msgs": describeMessages(history),
+		})
 	}
 	if plan.reuse == nil {
 		_, err = plan.ensureFull()
@@ -273,15 +275,18 @@ func (p *acpPlan) followUp(conv *acpConv) ([]acpPromptBlock, []string, error) {
 	// to rebuild the complete catalog if the resident dies after lookup.
 	chat, opts := p.chatReq, p.opts
 	opts.ConversationID = conv.sessionID
-	if conv.promptToolKey != "" {
-		switch p.promptToolKey {
-		case conv.promptToolKey:
+	if previous := conv.promptCatalog; previous != nil {
+		switch {
+		case p.promptCatalog == nil:
+			chat.promptToolNotice = "No client tools are available for this turn. Answer without calling earlier tools.\n"
+		case p.promptCatalog.matches(previous):
+			p.promptCatalog = previous
 			chat.promptToolNotice = "Use the most recent client tool definitions in this session. Return client calls in the tool_calls JSON fence as previously instructed.\n"
 			if chat.requiredTool {
 				chat.promptToolNotice += requiredToolInstruction
 			}
-		case "":
-			chat.promptToolNotice = "No client tools are available for this turn. Answer without calling earlier tools.\n"
+		case p.opts.ConversationID != "" && p.cfg.ACPToolTransport == "prompt":
+			chat.promptToolUpdate = p.promptCatalog.update(previous, chat.Tools)
 		}
 	}
 	return buildACPBlocks(chat, opts, p.cfg)
@@ -313,8 +318,10 @@ func (p *acpPlan) retainConv(conv *acpConv, reply string, toolCalls []toolcall.C
 	}
 	history := append(append([]chatMessage(nil), p.chatReq.Messages...), assistant)
 	key := convKey(p.scope, nil, history)
-	convDebug(p.debug, map[string]any{"event": "store", "key": key[:12], "n": len(history), "tools": len(p.chatReq.Tools),
-		"scope": p.scope, "msgs": describeMessages(history)})
+	convDebug(p.debug, map[string]any{
+		"event": "store", "key": key[:12], "n": len(history), "tools": len(p.chatReq.Tools),
+		"scope": p.scope, "msgs": describeMessages(history),
+	})
 	putConv(key, conv)
 }
 

@@ -257,3 +257,19 @@ func TestMCPUsageIncompleteNotificationIsNotEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPUsageLocalReadDoesNotCountAsHandoff(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	rows := `{"type":"USER_INPUT","step_index":0}
+{"type":"PLANNER_RESPONSE","step_index":1,"source":"MODEL","status":"DONE","input_tokens":90,"output_tokens":2,"tool_calls":[{"name":"mcp_ide-tools_relay_read_result_1"},{"name":"mcp_ide-tools_relay_read_result"}]}
+`
+	if err := os.WriteFile(path, []byte(rows), 0600); err != nil {
+		t.Fatal(err)
+	}
+	u := mcpTurnUsage{path: path, before: -1, reader: "relay_read_result_1"}
+	sample, ok := u.snapshot()
+	if !ok || sample.calls != 1 || sample.usage.TotalTokens != 92 {
+		t.Fatalf("wrong usage: %+v", sample)
+	}
+}

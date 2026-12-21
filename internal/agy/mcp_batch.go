@@ -142,20 +142,39 @@ func (w *mcpWaiter) orderedResults(results []chatMessage) ([]chatMessage, error)
 	return ordered, nil
 }
 
-func (w *mcpWaiter) resultContent(ordered []chatMessage) ([]map[string]any, error) {
+func resultLabel(i int, id string, count int) string {
+	return fmt.Sprintf("calls[%d] call_id=%s result (%d blocks):", i, id, count)
+}
+
+func (w *mcpWaiter) resultContent(ordered []chatMessage) ([]map[string]any, string, error) {
 	if !w.call.wrapped {
-		return nativeToolContent(ordered[0].Content)
+		content, err := nativeToolContent(ordered[0].Content)
+		return content, "", err
 	}
 	// Label the original content blocks, including media and verbatim client
 	// refusals, in the order the model supplied. Do not classify text as success.
 	var out []map[string]any
+	var index strings.Builder
+	offset, media := 0, 0
 	for i, m := range ordered {
 		parts, err := nativeToolContent(m.Content)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		out = append(out, map[string]any{"type": "text", "text": fmt.Sprintf("calls[%d] call_id=%s result (%d blocks):", i, m.ToolCallID, len(parts))})
+		label := resultLabel(i, m.ToolCallID, len(parts))
+		out = append(out, map[string]any{"type": "text", "text": label})
 		out = append(out, parts...)
+		// Even a child entirely inside a preview gap needs a visible offset.
+		start, firstMedia := offset, media
+		offset += len(label) + 1
+		for _, part := range parts {
+			if text, ok := part["text"].(string); ok {
+				offset += len(text) + 1
+			} else {
+				media++
+			}
+		}
+		fmt.Fprintf(&index, "calls[%d] offset=%d media=%d..%d (exclusive)\n", i, start, firstMedia, media)
 	}
-	return out, nil
+	return out, index.String(), nil
 }

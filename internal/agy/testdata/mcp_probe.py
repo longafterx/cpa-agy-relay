@@ -4,6 +4,7 @@
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import threading
@@ -28,11 +29,46 @@ class Model(BaseHTTPRequestHandler):
         if "generatecontent" not in self.path.lower():
             self.send_reply({})
             return
-        tools = json.loads(body).get("tools", [])
+        request = json.loads(body)
+        tools = request.get("tools", [])
         names = [f["name"] for g in tools for f in g.get("functionDeclarations", []) if f["name"].endswith("lookup")]
         parts = [{"text": "OK"}]
         usage = dict(promptTokenCount=150, cachedContentTokenCount=50, candidatesTokenCount=10, thoughtsTokenCount=2, totalTokenCount=162)
-        if names and not self.server.batch_sent:
+        history = json.dumps(request.get("contents", []))
+        if "follow-up fixture" in history:
+            refs = re.findall(r"result_id=(res_[a-f0-9]+)", history)
+            if not self.server.guard_checked:
+                # The restored session must still deny server-side reads.
+                self.server.guard_checked = True
+                args = {"Path": str(self.server.fixture)}
+                parts = [{"functionCall": {"name": "read_file", "args": args}, "thoughtSignature": "dGVzdA=="}]
+            elif "denied by pre-tool hook" not in history or "SERVER_FIXTURE_CONTENT" in history:
+                parts = [{"text": "test file read" if "SERVER_FIXTURE_CONTENT" in history else "no hook decision"}]
+            elif len(set(refs)) > 1 and not self.server.page_sent:
+                self.server.page_sent = True
+                reader = next(f["name"] for g in tools for f in g.get("functionDeclarations", [])
+                              if f["name"].endswith("_relay_read_result"))
+                args = {"result_id": refs[-1], "offset": 65000, "limit": 100, "toolSummary": "Read reissued page"}
+                parts = [{"functionCall": {"name": reader, "args": args}, "thoughtSignature": "dGVzdA=="}]
+            elif history.count("page-fixture original question") == 1 and "page received" in history and names and (
+                    not refs or "offset=65000 next_offset=65100" in history):
+                parts = [{"text": "history present"}]
+        elif "page-fixture original question" in history:
+            reader = next((f["name"] for g in tools for f in g.get("functionDeclarations", [])
+                           if f["name"].endswith("_relay_read_result")), None)
+            ref = re.search(r"result_id=(res_[a-f0-9]+)", history)
+            if "output.txt" in history:
+                parts = [{"text": "offloaded"}]
+            elif "PAGE_MARKER" in history:
+                parts = [{"text": "page received"}]
+            elif ref and reader and not self.server.page_sent:
+                self.server.page_sent = True
+                args = {"result_id": ref[1], "offset": 64000, "limit": 2048, "toolSummary": "Read missing result"}
+                parts = [{"functionCall": {"name": reader, "args": args}, "thoughtSignature": "dGVzdA=="}]
+            elif names and not self.server.batch_sent:
+                self.server.batch_sent = True
+                parts = [{"functionCall": {"name": names[0], "args": {"toolSummary": "Check result"}}, "thoughtSignature": "dGVzdA=="}]
+        elif names and not self.server.batch_sent:
             self.server.batch_sent = True
             parts = [{"functionCall": {"name": names[0], "args": {"step": i, "toolSummary": "Check a number"}},
                       "thoughtSignature": "dGVzdA=="} for i in range(7)]
@@ -44,9 +80,13 @@ class Model(BaseHTTPRequestHandler):
 def main():
     home = os.environ["HOME"]
     if pathlib.Path(__file__) != pathlib.Path(home) / "agy" or sys.argv[1:2] != ["acp"]:
-        raise SystemExit("only run from TestMCPBatchDelivery")
+        raise SystemExit("only run from the isolated MCP probes")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     server.batch_sent = False
+    server.page_sent = False
+    server.guard_checked = False
+    server.fixture = pathlib.Path(home) / "fixture.txt"
+    server.fixture.write_text("SERVER_FIXTURE_CONTENT")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = {k: os.environ[k] for k in ("PATH", "CPA_AGY_RELAY_MCP_ADDR", "CPA_AGY_RELAY_MCP_TOKEN")}
     env.update(HOME=home, USERPROFILE=home, TMPDIR=home, XDG_CONFIG_HOME=home + "/config",

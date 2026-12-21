@@ -207,11 +207,8 @@ func handleMethod(method string, request []byte, host HostCall) ([]byte, error) 
 			return nil, agy.NewError("invalid_config", err.Error(), 400)
 		}
 		agy.SetConfig(cfg)
-		// The host only sends the plugin's own config section, so this is a best guess until a
-		// request carrying the host's auth-dir arrives (see rememberAuthDir).
-		if agy.AuthDir() == "" {
-			agy.SetAuthDir(agy.ResolveAuthDir(req.ConfigYAML))
-		}
+		accountsDir, _ := accountsDirFor(cfg)
+		agy.ConfigureAccountDirs(req.ConfigYAML, accountsDir)
 		ensureAuthFile(req.ConfigYAML, cfg)
 		return okEnvelope(pluginRegistration())
 
@@ -506,7 +503,8 @@ func pluginConfigFields() []configField {
 		{
 			Name: "accounts_dir", Type: "string", Default: defaults.AccountsDir,
 			Description: "Panel logins use ~/.agy-relay-accounts when empty. " +
-				"Set a directory to register its signed-in account homes for CPA rotation.",
+				"Set a directory to register its signed-in account homes for CPA rotation. " +
+				"Keep it outside CPA's auth-dir to avoid importing internal JSON files as accounts.",
 		},
 	}
 	for i, field := range fields {

@@ -2,6 +2,7 @@ package agy
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,31 +89,84 @@ func SignedIn(home string) bool {
 
 var authDirState struct {
 	sync.RWMutex
-	dir string
+	dir         string // Confirmed by the host or explicit in the configuration.
+	fromHost    bool
+	fallback    string // Only for discovery until CPA supplies its auth-dir.
+	accountsDir string
 }
 
 // SetAuthDir remembers where CLIProxyAPI keeps its auth files.
 func SetAuthDir(dir string) {
 	authDirState.Lock()
+	changed := dir != authDirState.dir
 	authDirState.dir = dir
+	authDirState.fromHost = dir != ""
+	authDirState.fallback = ""
+	accountsDir := authDirState.accountsDir
 	authDirState.Unlock()
+	if changed {
+		warnAccountsDir(dir, accountsDir)
+	}
 }
 
-// RememberAuthDir records the auth-dir the host reports with auth requests. It is authoritative,
-// unlike the guess made from the plugin's own config section at registration.
+// ConfigureAccountDirs rechecks the directories on reload. A host-reported
+// auth-dir takes precedence over the plugin's configuration.
+func ConfigureAccountDirs(configYAML []byte, accountsDir string) {
+	dir := configuredAuthDir(configYAML)
+	authDirState.Lock()
+	if authDirState.fromHost {
+		dir = authDirState.dir
+	}
+	changed := dir != authDirState.dir || accountsDir != authDirState.accountsDir
+	authDirState.dir = dir
+	authDirState.accountsDir = accountsDir
+	if dir == "" {
+		authDirState.fallback = defaultAuthDir()
+	}
+	authDirState.Unlock()
+	if changed {
+		warnAccountsDir(dir, accountsDir)
+	}
+}
+
+// RememberAuthDir ignores requests without a host configuration.
 func RememberAuthDir(dir string) {
 	if dir = strings.TrimSpace(dir); dir != "" {
 		SetAuthDir(dir)
 	}
 }
 
+func warnAccountsDir(authDir, accountsDir string) {
+	if authDir == "" || accountsDir == "" {
+		return
+	}
+	root, err := filepath.Abs(expandHome(authDir))
+	if err != nil {
+		return
+	}
+	rel, err := filepath.Rel(root, accountsDir)
+	if err == nil && filepath.IsLocal(rel) {
+		log.Printf("%s: WARN accounts_dir is the same as or inside CPA's auth-dir. Move account homes outside auth-dir to prevent CPA from listing internal agy JSON files as OAuth accounts.", PluginID)
+	}
+}
+
 func AuthDir() string {
 	authDirState.RLock()
 	defer authDirState.RUnlock()
+	if authDirState.dir == "" {
+		return authDirState.fallback
+	}
 	return authDirState.dir
 }
 
 func ResolveAuthDir(configYAML []byte) string {
+	if dir := configuredAuthDir(configYAML); dir != "" {
+		return dir
+	}
+	return defaultAuthDir()
+}
+
+func configuredAuthDir(configYAML []byte) string {
 	for _, line := range strings.Split(string(configYAML), "\n") {
 		line = strings.TrimSpace(stripYAMLComment(line))
 		if line == "" {
@@ -131,7 +185,10 @@ func ResolveAuthDir(configYAML []byte) string {
 		}
 	}
 
-	// Default fallback: ~/.cli-proxy-api
+	return ""
+}
+
+func defaultAuthDir() string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return filepath.Join(home, ".cli-proxy-api")
 	}

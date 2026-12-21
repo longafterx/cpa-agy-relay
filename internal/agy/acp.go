@@ -62,11 +62,18 @@ type acpWriteReq struct {
 	done chan error
 }
 
+// A current window can shrink after compaction. It is independent of
+// cumulative API usage and must never enter the billable token counters.
+type acpWindow struct {
+	used, size int64
+}
+
 // acpSink queues one session's updates without blocking the shared reader.
 type acpSink struct {
 	// The ACP reader publishes a cumulative snapshot before the corresponding
 	// MCP call. The bridge reads it independently of the text queue.
 	turnUsage  atomic.Pointer[acpUsageSnapshot]
+	window     atomic.Pointer[acpWindow]
 	usageReady chan struct{}
 	mu         sync.Mutex
 	items      []acpUpdate
@@ -285,9 +292,10 @@ func (c *acpClient) dispatch(msg acpMessage) {
 		var p struct {
 			SessionID string `json:"sessionId"`
 			Update    struct {
-				Kind    string          `json:"sessionUpdate"`
-				Content json.RawMessage `json:"content"`
-				Meta    struct {
+				Kind       string          `json:"sessionUpdate"`
+				Content    json.RawMessage `json:"content"`
+				Used, Size json.RawMessage
+				Meta       struct {
 					Antigravity struct {
 						TurnUsage *acpUsage `json:"turnUsage"`
 					} `json:"antigravity"`
@@ -304,7 +312,11 @@ func (c *acpClient) dispatch(msg acpMessage) {
 			return
 		}
 		if p.Update.Kind == "usage_update" {
-			// used/size only describe context occupancy, not generated tokens.
+			var used, size *int32
+			if json.Unmarshal(p.Update.Used, &used) == nil && json.Unmarshal(p.Update.Size, &size) == nil &&
+				used != nil && size != nil && *used >= 0 && *size > 0 {
+				sink.window.Store(&acpWindow{used: int64(*used), size: int64(*size)})
+			}
 			if usage := p.Update.Meta.Antigravity.TurnUsage; usage != nil {
 				sink.recordTurnUsage(*usage)
 			}
@@ -848,11 +860,11 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 	if onPromptStart != nil {
 		onPromptStart()
 	}
-	catalogKey := plan.promptToolKey
+	catalog := plan.promptCatalog
 	if cfg.MaxPromptBytes == 0 && len(blocks[0]["text"].(string)) > acpTextBudget {
 		// With splitting disabled agy can truncate long input. A successful
 		// answer alone cannot confirm that it retained the complete catalog.
-		catalogKey = ""
+		catalog = nil
 	}
 	blocks, err := prepareACPText(ctx, c, sessionID, blocks, cfg)
 	if err != nil {
@@ -870,7 +882,14 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 		return result, nil, err, retryable && !isModelDiscoveryError(err)
 	}
 	c.unregister(sessionID)
-	return result, &acpConv{client: c, sessionID: sessionID, info: info, promptToolKey: catalogKey}, nil, false
+	result.window = sink.window.Load()
+	if reuse != nil {
+		result.historyReused = max(0, lastAssistantIndex(plan.chatReq.Messages)+1)
+	}
+	if catalog != nil && cfg.ACPToolTransport == "prompt" && catalog.definitions == nil {
+		catalog.index(plan.chatReq.Tools)
+	}
+	return result, &acpConv{client: c, sessionID: sessionID, info: info, promptCatalog: catalog}, nil, false
 }
 
 // runACPTurn sends one prompt on an open session and streams its reply through onDelta.

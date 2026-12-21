@@ -213,7 +213,7 @@ Reasoning effort can be configured via:
 | `mcp_batch` | `false` | Offer up to eight independent actions per MCP request if the client explicitly sets `parallel_tool_calls: true`. |
 | `mcp_result_timeout` | `5m` | Maximum wait for one native client result or a whole batch, capped by the remaining `request_timeout`. Accepts positive durations such as `180s`. |
 | `conv_debug_file` | empty | Optional JSONL log file path for troubleshooting ACP session lookup/store fingerprints (contains message excerpts; enable only during short debugging sessions). |
-| `accounts_dir` | empty | Directory holding one agy home per account. Accounts added from the panel go here (`~/.agy-relay-accounts` when empty). See [Multiple accounts](#multiple-accounts). |
+| `accounts_dir` | empty | Holds one agy home per account. Panel logins default to `~/.agy-relay-accounts`. Keep this directory outside CPA's `auth-dir`. See [Multiple accounts](#multiple-accounts). |
 
 With a nonzero `max_prompt_bytes`, accepted text larger than 112 KiB is split at UTF-8 boundaries. The plugin sends each part to the same agy session. It cancels generation for each intermediate part and waits for the prompt to finish. Only the final part carries media and streams the answer. The text budget includes any client tool definitions sent in that prompt.
 
@@ -262,6 +262,10 @@ Native MCP also waits for a successful `tools/list` reply before starting stream
 ### Multiple accounts
 
 agy keeps its login, settings and conversations in `$HOME/.gemini/antigravity-cli`. To use several Antigravity accounts, give each its own home directory. The plugin runs `agy` with `HOME` (and `USERPROFILE` on Windows) set to the home of the account CLIProxyAPI selected.
+
+**Keep `accounts_dir` outside CPA's `auth-dir`.** Using the same directory or a subdirectory lets CPA's recursive JSON scan pick up internal agy files. The OAuth panel may then show extra accounts marked `module` or `Unknown`. AgyRelay logs a warning when it detects this layout and leaves the files in place.
+
+With Docker or Oh My CPA, mount persistent storage for both directories. For example, use `/data/auth` for `auth-dir` and `/data/agy-accounts` for `accounts_dir` on the same volume. To move existing accounts, stop CPA, move the agy account homes, update `accounts_dir` and the `home` field in each affected `agy-relay-*.json` file under `auth-dir`, then restart CPA.
 
 #### Adding accounts from the CLIProxyAPI panel
 
@@ -360,6 +364,8 @@ plugins:
       acp_tool_transport: prompt
 ```
 
+With `prompt` transport, send the complete current tool list on every request. When an explicit conversation ID matches a live session with the same instructions and tool policy, the relay can send `agy` just the active names, removals, and new or changed definitions. The relay checks returned calls against the current list. If it must reopen the session, it sends the full catalog.
+
 When agy advertises the ACP `turnUsage` capability (verified with agy 1.5.31), AgyRelay keeps cumulative token counts in memory for the current prompt. Each native MCP handoff reports the increase in input, cached input, output and reasoning tokens. Reasoning is part of output. When one generation calls several tools, only the first handoff reports that generation’s usage. The final response reports the remaining usage. Cancellation preserves counts already returned.
 
 Older versions without `turnUsage` use the session’s compact transcript for input, cached input and output. The transcript has no separate reasoning count, so AgyRelay omits the breakdown when it cannot attribute it to a generation. If the transcript is unavailable, the final ACP response supplies the usage.
@@ -380,16 +386,16 @@ AGY 1.5.31 delivered ordinary MCP calls one at a time even with `parallel_tool_c
 
 ```sh
 make mcp-relay
-AGY_MCP_PROBE_BIN="$(command -v agy)" go test -tags 'mcp_embed mcp_probe' -run '^TestMCPBatchDelivery$' -count=1 -v -timeout 60s ./internal/agy
+AGY_MCP_PROBE_BIN="$(command -v agy)" go test -tags 'mcp_embed mcp_probe' -run '^TestMCP(Batch|Page)Delivery$' -count=1 -v -timeout 90s ./internal/agy
 ```
 
 ### Large catalogs and optional batches
 
-After applying `tool_choice` and client tool discovery, AgyRelay measures the serialized native list against a 54,000-byte budget. Each tier uses the same private MCP bridge.
+After applying `tool_choice` and client tool discovery, AgyRelay measures the serialized native list, including the local result reader, against a 54,000-byte budget. Each tier uses the same private MCP bridge.
 
 1. **Full** keeps the original definitions in MCP.
 2. **Compact** moves top-level descriptions to a reference map in context. Names and parameter schemas stay in MCP.
-3. **Wrapped** supplies the full catalog in context and exposes a single native entry point. This is `relay_call` for single actions or `relay_batch` when batching is enabled. Both validate each name and argument object against the filtered original catalog before returning any calls. External schema references are disabled.
+3. **Wrapped** supplies the full catalog in context and exposes a single entry point for client actions. This is `relay_call` for single actions or `relay_batch` when batching is enabled. Both validate each name and argument object against the filtered original catalog before returning any calls. External schema references are disabled.
 
 Enable `mcp_batch: true` under `plugins.configs.cpa-agy-relay`. The client must explicitly enable parallel calls and leave tool selection open. A forced tool remains a single call. In the full and compact tiers, the additional `relay_batch` function is omitted on a name collision or budget overflow. The wrapped tier uses a unique name on collision. Requests that depend on earlier results and tool discovery must run separately. The model chooses when to batch. Serial calls can still produce zero-usage continuations.
 
@@ -407,6 +413,16 @@ AGY_LIVE_CANARY=1 go test -tags 'mcp_embed integration' -run '^TestMCPUpstreamCa
 When agy calls a tool, CPA returns a client tool call with a unique ID. Send the result with that ID through the usual Responses or Chat Completions API. The client executes the tool under its own permissions. The server keeps the original agy prompt open for the result. A chain can call several tools in succession. Each handoff waits up to `mcp_result_timeout` (default 5 minutes) for approval, execution and any client context compaction. The entire chain stays within `request_timeout`. Up to four chains can be live at once.
 
 If compaction drops the original call ID, a summary cannot resume that pending call. The relay never guesses which pending action a summary describes. Expired and already answered calls return HTTP 409. A changed tool catalog can be replayed from the supplied transcript. When the answer finishes, the dedicated process exits. A new tool-enabled user turn pays its startup cost again.
+
+### Large tool results and conversation reuse
+
+AGY 1.5.31 replaces text over 10,240 bytes with a preview and a server file path. Native MCP checks the joined UTF-8 text of each response, including separators and batch labels, before that happens. Larger responses get a head and tail preview plus a random result ID. The model can request missing ranges from `relay_read_result` with `result_id`, byte `offset` and an optional `limit` of 4 to 8,192 bytes. Follow `next_offset` until `eof=true`. Media stays separate. The reader uses a different name on collision and cannot execute a client tool, open files, or satisfy a required client call.
+
+Each live bridge holds up to 8 MiB of result text in memory. IDs expire after five minutes or at turn end. New entries evict the oldest first. A single result above the cap gets an explicit truncation notice and no reader ID. CPA receives `mcp.result_bytes`, `mcp.result_paged`, `mcp.result_truncated`, `mcp.result_evicted`, `mcp.result_page_reads` and `mcp.result_page_errors` when nonzero. The first counts text bytes, the next three count results and the last two count local reads. Page reads stay inside the MCP bridge.
+
+For stateless follow-ups the new process can resume a completed CLI session and send only new user messages with current instructions. The plugin keeps up to 256 single-use session references, history fingerprints and page positions for 30 minutes. Reuse requires matching account, client credentials, model, instructions, tools, parallel call settings and submitted history. New page IDs are built from the matching text the client supplied again. A history miss, unsupported page reconstruction or missing CLI session falls back to a full prompt before generation. Explicit session IDs keep their existing semantics.
+
+CPA receives `acp.history_reused` in messages. Valid ACP context samples supply `acp.context_used`, `acp.context_size` in tokens and `acp.context_usage_bps` in basis points (7,500 means 75%). These snapshots can decrease after compaction. They do not affect billing or trigger compaction. The loopback page probe checks the middle of a 128 KiB result and a subsequent session resume.
 
 Run `make test` for the relay and two-request round-trip tests.
 

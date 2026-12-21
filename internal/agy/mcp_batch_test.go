@@ -138,7 +138,7 @@ func TestBatchNamespaceAndCustom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	content, err := w.resultContent(ordered)
+	content, _, err := w.resultContent(ordered)
 	if err != nil || len(content) != 4 || content[1]["text"] != "fixture" || content[3]["text"] != "client rejected patch" {
 		t.Fatalf("mixed result pairing: %v, %v", content, err)
 	}
@@ -372,7 +372,7 @@ func TestMCPBatchConfig(t *testing.T) {
 func TestMCPOptionalBatchBudget(t *testing.T) {
 	t.Parallel()
 	_, c := batchCatalog(t, batchToolSpec, `,"parallel_tool_calls":true`, false)
-	data, _ := json.Marshal(c.tools)
+	data, _ := json.Marshal(c.listedTools())
 	padding := strings.Repeat("x", mcpCatalogBytes-len(data)-28)
 	spec := strings.Replace(batchToolSpec, `"name"`, `"description":"`+padding+`","name"`, 1)
 	_, c = batchCatalog(t, spec, `,"parallel_tool_calls":true`, true)

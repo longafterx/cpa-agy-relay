@@ -218,6 +218,9 @@ func executeNonStreamACP(req Request, cfg Config, opts agyOptions) (agyResult, e
 	}
 	if err != nil {
 		plan.cancelCalls(req, result)
+		result.checkpoint.discard()
+	} else if result.checkpoint != nil {
+		plan.retainNative(req, result)
 	}
 	return result, err
 }
@@ -263,11 +266,17 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 		err = sendErr
 	}
 	if err == nil {
+		// A client may immediately start its next request from the final event.
+		// Finish indexing before sending it and revoke on delivery failure.
+		if result.checkpoint != nil {
+			plan.retainNative(req, result)
+		}
 		result.ConversationID = signedSessionID(cfg, req, result.ConversationID)
 		err = out.finish(result)
 	}
 	if err != nil {
 		plan.cancelCalls(req, result)
+		result.checkpoint.discard()
 		out.closeError(err)
 	}
 }

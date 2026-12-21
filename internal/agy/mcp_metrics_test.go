@@ -137,3 +137,30 @@ func TestMCPDroppedStreamReleasesParkedCall(t *testing.T) {
 		t.Fatalf("expected a single warning, got %q", buf.String())
 	}
 }
+
+func TestACPContextMeasurements(t *testing.T) {
+	t.Parallel()
+	c := &acpClient{sessions: map[string]*acpSink{}}
+	sink := c.register("test")
+	defer c.unregister("test")
+	for _, tc := range []struct {
+		name, fields      string
+		used, size, ratio int64
+	}{
+		{"no usage", `"size":100`, 0, 0, 0},
+		{"empty", `"used":0,"size":100`, 0, 100, 0},
+		{"ordinary", `"used":750,"size":1000`, 750, 1000, 7500},
+		{"negative", `"used":-1,"size":800`, 750, 1000, 7500},
+		{"invalid", `"used":200,"size":0`, 750, 1000, 7500},
+		{"compacted", `"used":120,"size":1000`, 120, 1000, 1200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c.dispatch(acpMessage{Method: "session/update", Params: json.RawMessage(`{"sessionId":"test","update":{"sessionUpdate":"usage_update",` + tc.fields + `}}`)})
+			result := agyResult{window: sink.window.Load()}
+			values := mcpMeasurementValues(t, result.measurements(time.Now()))
+			if values["acp.context_used"] != tc.used || values["acp.context_size"] != tc.size || values["acp.context_usage_bps"] != tc.ratio || (tc.size == 0 && len(values) > 0) || sink.turnUsage.Load() != nil {
+				t.Fatalf("usage mixed with context or wrong window: %v", values)
+			}
+		})
+	}
+}
