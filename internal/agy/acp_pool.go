@@ -339,8 +339,9 @@ func startACP(parent context.Context, cfg Config, key string, bridge *mcpBridge)
 	var handshake struct {
 		AgentInfo    struct{ Version string } `json:"agentInfo"`
 		Capabilities struct {
-			Load bool `json:"loadSession"`
-			Meta struct {
+			Load   bool                  `json:"loadSession"`
+			Prompt acpPromptCapabilities `json:"promptCapabilities"`
+			Meta   struct {
 				Antigravity struct {
 					TurnUsage bool `json:"turnUsage"`
 				} `json:"antigravity"`
@@ -352,6 +353,7 @@ func startACP(parent context.Context, cfg Config, key string, bridge *mcpBridge)
 	}
 	if json.Unmarshal(hello, &handshake) == nil {
 		c.agentVersion = handshake.AgentInfo.Version
+		c.promptCaps = handshake.Capabilities.Prompt
 		c.supportsTurnUsage = handshake.Capabilities.Meta.Antigravity.TurnUsage
 		switch {
 		case handshake.Capabilities.Sessions.Resume != nil:

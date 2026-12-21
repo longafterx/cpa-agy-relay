@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -18,8 +19,69 @@ import (
 	"time"
 )
 
-// agy acp ignores audio blocks and embedded resource blobs, but attaches a file given as a
-// resource_link, so audio, video and documents are written to the workdir and linked.
+type acpPromptCapabilities struct {
+	Audio           bool `json:"audio"`
+	EmbeddedContext bool `json:"embeddedContext"`
+}
+
+// A replay may select another resident. Keep the plan's staged links intact
+// and choose the wire format only after that resident has initialized.
+func (caps acpPromptCapabilities) encodeMedia(blocks []acpPromptBlock) ([]acpPromptBlock, error) {
+	var out []acpPromptBlock
+	remaining := acpMediaCacheMaxBytes
+	for i, block := range blocks {
+		if block["type"] != "resource_link" {
+			continue
+		}
+		mimeType := block["mimeType"].(string)
+		audio := strings.HasPrefix(mimeType, "audio/")
+		if audio && !caps.Audio || !audio && !caps.EmbeddedContext {
+			continue
+		}
+		uri := block["uri"].(string)
+		data, err := readStagedMedia(strings.TrimPrefix(uri, "file://"), remaining)
+		if err != nil {
+			return nil, err
+		}
+		remaining -= len(data)
+		if out == nil {
+			out = append([]acpPromptBlock(nil), blocks...)
+		}
+		if audio {
+			out[i] = acpPromptBlock{"type": "audio", "mimeType": mimeType, "data": data}
+		} else {
+			out[i] = acpPromptBlock{"type": "resource", "resource": map[string]any{"uri": uri, "mimeType": mimeType, "blob": data}}
+		}
+	}
+	if out == nil {
+		return blocks, nil
+	}
+	return out, nil
+}
+
+func readStagedMedia(path string, remaining int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > int64(min(remaining, acpMediaMaxBytes)) {
+		return nil, NewError(CodeRequestScoped, "invalid or oversized ACP attachment", http.StatusRequestEntityTooLarge)
+	}
+	data := make([]byte, info.Size())
+	if _, err := io.ReadFull(f, data); err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	if !strings.HasPrefix(filepath.Base(path), hex.EncodeToString(sum[:12])+".") {
+		return nil, fmt.Errorf("staged attachment content changed")
+	}
+	return data, nil
+}
 
 const (
 	acpMediaMaxBytes       = 100 << 20

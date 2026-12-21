@@ -136,6 +136,7 @@ type acpClient struct {
 	models   acpModelSet
 
 	agentVersion      string
+	promptCaps        acpPromptCapabilities
 	supportsTurnUsage bool
 	resumeMethod      string
 	mcp               *mcpBridge
@@ -874,6 +875,10 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 
 // runACPTurn sends one prompt on an open session and streams its reply through onDelta.
 func runACPTurn(ctx context.Context, c *acpClient, sessionID string, sink *acpSink, blocks []acpPromptBlock, onDelta func(string) error) (agyResult, error, bool) {
+	prompt, err := c.promptCaps.encodeMedia(blocks)
+	if err != nil {
+		return agyResult{}, err, false
+	}
 	done := make(chan acpPromptOutcome, 1)
 	go func() {
 		defer func() {
@@ -881,7 +886,7 @@ func runACPTurn(ctx context.Context, c *acpClient, sessionID string, sink *acpSi
 				done <- acpPromptOutcome{err: fmt.Errorf("acp prompt panic: %v", r)}
 			}
 		}()
-		raw, err := c.call(ctx, "session/prompt", map[string]any{"sessionId": sessionID, "prompt": blocks})
+		raw, err := c.call(ctx, "session/prompt", map[string]any{"sessionId": sessionID, "prompt": prompt})
 		done <- acpPromptOutcome{raw: raw, err: err}
 	}()
 
