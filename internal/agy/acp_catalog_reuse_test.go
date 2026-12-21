@@ -1,8 +1,10 @@
 package agy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -210,6 +212,47 @@ func TestACPIncrementalCatalog(t *testing.T) {
 	setReply(`[{"name":"archive","arguments":{"ticket":9007199254740993}}]`)
 	if result, err := executeNonStreamACP(current, cfg, opts); err == nil || len(result.toolCalls) != 0 {
 		t.Fatal("revoked call was not rejected")
+	}
+}
+
+func TestACPIncrementalCatalogRespectsPromptLimit(t *testing.T) {
+	cfg, _, _, _ := setupFakeACP(t)
+	cfg.ACPToolTransport = "prompt"
+	cfg.MaxPromptAction = PromptActionError
+	cfg.MaxPromptBytes = 16384
+	request := func(description string) Request {
+		t.Helper()
+		tools := make([]json.RawMessage, 55)
+		for i := range tools {
+			tools[i] = fallbackTool(fmt.Sprintf("lookup_%02d", i), description)
+		}
+		req := fallbackRequest(t, tools, "auto")
+		var pretty bytes.Buffer
+		if err := json.Indent(&pretty, req.Payload, "", "  "); err != nil {
+			t.Fatal(err)
+		}
+		req.Payload = pretty.Bytes()
+		return req
+	}
+	opts := agyOptions{HasTools: true}
+	first, err := executeNonStreamACP(request("v1"), cfg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Replacing every definition adds more per-tool instructions than sending
+	// the compact full catalog. Only the latter fits the configured limit.
+	opts.ConversationID = first.ConversationID
+	plan, err := planACP(request(strings.Repeat("x", 26)), opts, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.release()
+	full, err := plan.ensureFull()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.reuse == nil || plan.follow[0]["text"] != full[0]["text"] {
+		t.Fatal("expected the compact full catalog on the live session")
 	}
 }
 

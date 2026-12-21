@@ -31,7 +31,8 @@ func (c *promptCatalog) index(tools []json.RawMessage) []string {
 		if _, duplicate := defs[name]; duplicate {
 			return nil
 		}
-		defs[name] = sha256.Sum256(tools[i])
+		// Match convKey's treatment of whitespace, object order and large numbers.
+		defs[name] = sha256.Sum256([]byte(canonJSON(tools[i])))
 	}
 	c.definitions = defs
 	return names
@@ -63,9 +64,7 @@ func (c *promptCatalog) update(previous *promptCatalog, tools []json.RawMessage)
 		b.Write(revoked)
 		b.WriteByte('\n')
 	}
-	fullBytes := 0
 	for i, name := range names {
-		fullBytes += len(tools[i])
 		if old, ok := previous.definitions[name]; !ok || old != c.definitions[name] {
 			b.WriteString("Add or replace the entire definition: ")
 			b.WriteString(toolcall.CompactJSON(string(tools[i])))
@@ -76,8 +75,13 @@ func (c *promptCatalog) update(previous *promptCatalog, tools []json.RawMessage)
 	if c.required {
 		b.WriteString(requiredToolInstruction)
 	}
-	if b.Len() >= fullBytes {
-		return ""
+	// Compare the actual continuation prompts. The full renderer compacts
+	// each definition, so the raw JSON size can give the wrong answer.
+	var full strings.Builder
+	full.WriteString(replaceToolInstruction)
+	writeToolInstruction(&full, tools, c.required)
+	if b.Len() >= full.Len() {
+		return full.String()
 	}
 	return b.String()
 }
