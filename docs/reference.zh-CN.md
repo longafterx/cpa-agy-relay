@@ -54,7 +54,11 @@ curl http://127.0.0.1:8317/v1/chat/completions \
 }
 ```
 
-ACP 把图片作为内容块交给 `agy`，也支持 `input_audio`、`video_url` 和 `file` 附件。
+图片通过 ACP 的 `image` 内容块交给 `agy`。在 Responses 请求中，PDF 使用 `input_file`（`filename` 和 `file_data`），视频使用 `input_video`（`video_url`），两者都可以传 Base64 数据 URL。音频使用 `input_audio`，在 `input_audio.data` 中传纯 Base64，在 `input_audio.format` 中指定格式。
+
+插件根据当前 `agy` 声明的能力选择发送方式。支持 `audio` 时直接发送音频，支持 `embeddedContext` 时把文档和视频作为 `resource` 嵌入。缺少对应能力时会回退到本地文件链接 `resource_link`，部分模型无法读取这种链接。
+
+音频、视频和文档的单个文件解码后最多 100 MiB。每次提示词内嵌的这些附件合计最多 256 MiB，重复引用按次数累计。插件在发送第一段文本前校验内嵌附件。模型和网关可能有更低的限制。
 
 ### 客户端工具调用
 

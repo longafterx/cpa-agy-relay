@@ -143,6 +143,7 @@ type acpClient struct {
 	models   acpModelSet
 
 	agentVersion      string
+	promptCaps        acpPromptCapabilities
 	supportsTurnUsage bool
 	resumeMethod      string
 	mcp               *mcpBridge
@@ -817,13 +818,26 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 	var c *acpClient
 	var sessionID string
 	var info acpSessionInfo
+	var err error
 	if reuse != nil {
 		c, sessionID, info = reuse.client, reuse.sessionID, reuse.info
-		c.busy.Add(1)
-		defer c.busy.Add(-1)
-		if !c.alive() {
-			return agyResult{}, nil, errors.New("resident agy of the reused session exited"), true
-		}
+	} else if c, err = acquireACP(ctx, cfg); err != nil {
+		return agyResult{}, nil, err, isModelDiscoveryError(err)
+	}
+	c.busy.Add(1)
+	defer c.busy.Add(-1)
+	if reuse != nil && !c.alive() {
+		return agyResult{}, nil, errors.New("resident agy of the reused session exited"), true
+	}
+
+	// Even a cancelled text prefix persists in agy. Validate this attempt's
+	// attachments before changing a live session or starting the stream.
+	blocks, err = c.promptCaps.encodeMedia(ctx, blocks)
+	if err != nil {
+		restoreConv(reuse)
+		return agyResult{}, nil, err, false
+	}
+	if reuse != nil {
 		if opts.ConversationID != "" {
 			if err := setACPModel(ctx, c, reuse.info, opts); err != nil {
 				c.closeSession(sessionID)
@@ -831,12 +845,6 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 			}
 		}
 	} else {
-		var err error
-		if c, err = acquireACP(ctx, cfg); err != nil {
-			return agyResult{}, nil, err, isModelDiscoveryError(err)
-		}
-		c.busy.Add(1)
-		defer c.busy.Add(-1)
 		info, err = c.openSession(ctx, resolveSessionWorkdir(cfg.Workdir), opts.ConversationID)
 		if err != nil {
 			err = c.modelSetupError(err)
@@ -865,7 +873,7 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 		// answer alone cannot confirm that it retained the complete catalog.
 		catalog = nil
 	}
-	blocks, err := prepareACPText(ctx, c, sessionID, blocks, cfg)
+	blocks, err = prepareACPText(ctx, c, sessionID, blocks, cfg)
 	if err != nil {
 		c.closeSession(sessionID)
 		err = c.wrapErr(err)
