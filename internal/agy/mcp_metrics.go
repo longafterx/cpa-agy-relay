@@ -29,7 +29,7 @@ type mcpTrace struct {
 }
 
 func (r agyResult) measurements(now time.Time) []UsageMeasurement {
-	var values []UsageMeasurement
+	values := r.prompt.measurements()
 	if w := r.window; w != nil {
 		values = append(values,
 			UsageMeasurement{"acp.context_used", w.used, "tokens"},

@@ -91,6 +91,9 @@ func TestNativeToolResponseUsageByClient(t *testing.T) {
 			input := []responseObject{{"role": "user", "content": "use the lookup tool"}}
 			for step, want := range []struct{ input, output, cached, reasoning int }{{15, 4, 5, 3}, {0, 0, 0, 0}, {12, 3, 10, 2}} {
 				metrics := mcpMeasurementValues(t, measurements)
+				if _, present := metrics["acp.prompt_parts"]; present != (step == 0) || (step == 0 && (metrics["acp.prompt_parts"] != 1 || metrics["acp.prompt_bytes"] <= 0)) {
+					t.Fatalf("step %d: prompt metrics missing or charged twice: %v", step, metrics)
+				}
 				state := []string{"reported", "continuation", "reported"}[step]
 				if metrics["mcp."+state] != 1 {
 					t.Fatalf("step %d, want %s: %v", step, state, metrics)

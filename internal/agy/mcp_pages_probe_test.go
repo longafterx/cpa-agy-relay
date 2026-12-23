@@ -37,7 +37,11 @@ func probeMCPFollowup(t *testing.T, paged bool) {
 	}
 	t.Cleanup(func() { mcpTurns.cancelExcept(nil) })
 	opts := agyOptions{HasTools: true}
-	input := []responseObject{{"role": "user", "content": "page-fixture original question" + strings.Repeat("q", 90000)}}
+	size := 90000
+	if paged {
+		size = 120000 // Exercise ACP prefix delivery and MCP paging on the same turn.
+	}
+	input := []responseObject{{"role": "user", "content": "page-fixture original question" + strings.Repeat("q", size) + "end of question"}}
 	tools := json.RawMessage(`[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}}]`)
 	run := func() agyResult {
 		body, err := json.Marshal(responseObject{"input": input, "tools": tools})
@@ -58,6 +62,11 @@ func probeMCPFollowup(t *testing.T, paged bool) {
 		return r
 	}
 	first := run()
+	if first.prompt.bytes < int64(size) || first.prompt.failures != 0 ||
+		(paged && (first.prompt.parts != 2 || first.prompt.seedTime < 150*time.Millisecond)) ||
+		(!paged && first.prompt.parts != 1) {
+		t.Fatalf("unexpected prompt metrics: %+v", first.prompt)
+	}
 	if len(first.toolCalls) != 1 || first.toolCalls[0].Function.Name != "lookup" {
 		t.Fatal("expected a single client lookup")
 	}
@@ -68,6 +77,9 @@ func probeMCPFollowup(t *testing.T, paged bool) {
 	input = append(input, responseObject{"type": "function_call_output", "call_id": first.toolCalls[0].ID, "output": output})
 	r := run()
 	metrics := mcpMeasurementValues(t, r.measurements(time.Now()))
+	if _, repeated := metrics["acp.prompt_parts"]; repeated {
+		t.Fatal("result handoff counted the initial prompt twice")
+	}
 	if r.Response != "page received" || len(r.toolCalls) != 0 || metrics["mcp.result_bytes"] != int64(len(output)) || (paged && (metrics["mcp.result_paged"] != 1 || metrics["mcp.result_page_reads"] != 1)) {
 		t.Fatal("middle page did not reach the model")
 	}

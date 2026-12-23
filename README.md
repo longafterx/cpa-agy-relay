@@ -212,12 +212,26 @@ Reasoning effort can be configured via:
 | `acp_tool_transport` | `mcp` | Keep tool calls native at all catalog sizes. Select `prompt` for isolated text-based tool calling. |
 | `mcp_batch` | `false` | Offer up to eight independent actions per MCP request if the client explicitly sets `parallel_tool_calls: true`. |
 | `mcp_result_timeout` | `5m` | Maximum wait for one native client result or a whole batch, capped by the remaining `request_timeout`. Accepts positive durations such as `180s`. |
+| `mcp_max_concurrent` | `4` | Maximum live native MCP chains across all accounts in this plugin process. Use a positive integer. |
+| `mcp_max_concurrent_per_account` | `0` | Maximum live native MCP chains per resolved AGY home. Use a nonnegative integer. Zero applies only the global limit. |
 | `conv_debug_file` | empty | Optional JSONL log file path for troubleshooting ACP session lookup/store fingerprints (contains message excerpts; enable only during short debugging sessions). |
 | `accounts_dir` | empty | Holds one agy home per account. Panel logins default to `~/.agy-relay-accounts`. Keep this directory outside CPA's `auth-dir`. See [Multiple accounts](#multiple-accounts). |
 
 With a nonzero `max_prompt_bytes`, accepted text larger than 112 KiB is split at UTF-8 boundaries. The plugin sends each part to the same agy session. It cancels generation for each intermediate part and waits for the prompt to finish. Only the final part carries media and streams the answer. The text budget includes any client tool definitions sent in that prompt.
 
 This requires agy 1.5.17 or later. Older or unrecognized versions return HTTP 413 for text requiring multiple parts. With `max_prompt_action: error`, text above the configured limit is rejected before splitting. With `max_prompt_bytes: 0`, a prompt carrying tool definitions or native tool instructions over the 112 KiB inline budget returns HTTP 413. Other inline text may be truncated by agy.
+
+CPA receives prompt measurements through `usage_measurements`. These stay out of client responses and token accounting. An ordinary prompt counts as one part. Returning a tool result on a live MCP chain does not count the original prompt again.
+
+| Measurement | Meaning |
+| --- | --- |
+| `acp.prompt_bytes` | UTF-8 bytes across parts, including continuation markers and excluding media. |
+| `acp.prompt_parts` | Written prefixes plus the final part when ready. A version check failure counts zero parts. |
+| `acp.seed_ms` | Prefix preparation and delivery time, including the final 150 ms wait before generation. |
+| `acp.seed_cancel_count` | Prefix cancellation attempts, including retries. A prefix that finishes early may need none. |
+| `acp.seed_failures` | Failed segmentation attempts, including unsupported versions and interruptions. |
+
+Prefix failures log counts without prompt content. Failed streams also carry the measurements at close when available. Non-streaming error envelopes have no measurement field. Size checks that reject a request before segmentation do not count as prefix failures.
 
 
 ### Usage limits
@@ -410,9 +424,17 @@ make mcp-relay
 AGY_LIVE_CANARY=1 go test -tags 'mcp_embed integration' -run '^TestMCPUpstreamCanary$' -count=1 -timeout 9m -v ./internal/agy
 ```
 
-When agy calls a tool, CPA returns a client tool call with a unique ID. Send the result with that ID through the usual Responses or Chat Completions API. The client executes the tool under its own permissions. The server keeps the original agy prompt open for the result. A chain can call several tools in succession. Each handoff waits up to `mcp_result_timeout` (default 5 minutes) for approval, execution and any client context compaction. The entire chain stays within `request_timeout`. Up to four chains can be live at once.
+When agy calls a tool, CPA returns a client tool call with a unique ID. Send the result with that ID through the usual Responses or Chat Completions API. The client executes the tool under its own permissions. The server keeps the original agy prompt open for the result. A chain can call several tools in succession. Each handoff waits up to `mcp_result_timeout` (default 5 minutes) for approval, execution and any client context compaction. The entire chain stays within `request_timeout`.
 
 If compaction drops the original call ID, a summary cannot resume that pending call. The relay never guesses which pending action a summary describes. Expired and already answered calls return HTTP 409. A changed tool catalog can be replayed from the supplied transcript. When the answer finishes, the dedicated process exits. A new tool-enabled user turn pays its startup cost again.
+
+### Native MCP concurrency and account isolation
+
+The default limit is four live chains per plugin process. For example, set `mcp_max_concurrent: 4` and `mcp_max_concurrent_per_account: 3` to prevent a single account from occupying all four slots. Credentials pointing to the same physical HOME share a login and a limit. This includes symlinks and the process HOME. The plugin warns once per changed duplicate count using a short fingerprint and leaves credentials intact. Give independent logins separate directories.
+
+A new chain reserves a slot before claiming reusable history and keeps it through client approval until the worker exits. Result handoffs and catalog replacements retain the existing slot. Lowering limits leaves active chains running. Counters live in memory within each plugin process.
+
+With a per-account limit, CPA hosts supporting `ExcludeCandidates` can skip busy homes for new tool requests using their usual selection policy. Bound sessions and pending tools keep their owner. The executor rechecks capacity and returns HTTP 503 with code `request_scoped` and a message starting with `mcp_busy` when full. This keeps CPA from retrying on another credential or cooling an account. Retry with the same history after a slot opens.
 
 ### Large tool results and conversation reuse
 

@@ -245,13 +245,24 @@ func handleMethod(method string, request []byte, host HostCall) ([]byte, error) 
 		return okEnvelope(pick)
 
 	case methodInterceptBefore:
-		var req struct{ Body []byte }
+		var req struct {
+			Model   string
+			Headers http.Header
+			Body    []byte
+		}
 		if err := json.Unmarshal(request, &req); err != nil {
 			return nil, agy.NewError("invalid_request", "could not decode interceptor request: "+err.Error(), 400)
 		}
-		return okEnvelope(struct {
-			Headers http.Header `json:",omitempty"`
-		}{conversationRoutingHeaders(req.Body)})
+		var resp struct {
+			Headers      http.Header `json:",omitempty"`
+			ClearHeaders []string    `json:",omitempty"`
+		}
+		resp.Headers = conversationRoutingHeaders(req.Model, req.Body)
+		// The scheduling hint is derived from the request, never from a client header.
+		if req.Headers.Get(mcpNewHeader) != "" && resp.Headers.Get(mcpNewHeader) == "" {
+			resp.ClearHeaders = []string{mcpNewHeader}
+		}
+		return okEnvelope(resp)
 
 	case methodInterceptAfter:
 		return okEnvelope(struct{}{})
@@ -490,6 +501,14 @@ func pluginConfigFields() []configField {
 		{
 			Name: "mcp_batch", Type: "boolean", Default: defaults.MCPBatch,
 			Description: "Offer relay_batch for independent client tools when parallel_tool_calls is explicitly true. Disabled by default.",
+		},
+		{
+			Name: "mcp_max_concurrent", Type: "integer", Default: defaults.MCPMaxConcurrent,
+			Description: "Maximum live native MCP turns across all accounts, including those awaiting client results. Must be positive.",
+		},
+		{
+			Name: "mcp_max_concurrent_per_account", Type: "integer", Default: defaults.MCPMaxConcurrentPerAccount,
+			Description: "Limit live native MCP turns per account home. Zero applies only the global limit.",
 		},
 		{
 			Name: "mcp_result_timeout", Type: "string", Default: defaults.MCPResultTimeout,

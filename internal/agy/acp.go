@@ -803,6 +803,7 @@ func runACP(parentCtx context.Context, plan *acpPlan, onDelta func(string) error
 	if err == nil {
 		plan.retainConv(conv, result.visibleText(), result.toolCalls, len(result.toolCalls) > 0)
 	}
+	result.prompt = plan.promptStats
 	return result, err
 }
 
@@ -873,7 +874,7 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 		// answer alone cannot confirm that it retained the complete catalog.
 		catalog = nil
 	}
-	blocks, err = prepareACPText(ctx, c, sessionID, blocks, cfg)
+	blocks, err = prepareACPText(ctx, c, sessionID, blocks, cfg, &plan.promptStats)
 	if err != nil {
 		c.closeSession(sessionID)
 		err = c.wrapErr(err)

@@ -9,10 +9,15 @@ import (
 	"sync"
 )
 
-// enabledAgyHomes lists the homes of enabled, signed-in agy auth files, deduped. An empty entry is
-// the process HOME, which an auth file without a home runs against. The boolean reports whether
-// authDir could be read, so callers can distinguish zero enabled accounts from an unconfigured dir.
-func enabledAgyHomes(authDir string) ([]string, bool) {
+// AuthHome keeps the configured path for the CLI and a common key for aliases.
+type AuthHome struct {
+	Path, Fingerprint string
+	Disabled          bool
+}
+
+// ScanAuthHomes includes disabled credentials to prevent reimporting them.
+// Only enabled credentials count towards a duplicate login warning.
+func ScanAuthHomes(authDir string) ([]AuthHome, bool) {
 	if authDir == "" {
 		return nil, false
 	}
@@ -20,8 +25,8 @@ func enabledAgyHomes(authDir string) ([]string, bool) {
 	if err != nil {
 		return nil, false
 	}
-	var homes []string
-	seen := map[string]bool{}
+	var homes []AuthHome
+	activeHomes := map[string]int{}
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
 			continue
@@ -35,28 +40,72 @@ func enabledAgyHomes(authDir string) ([]string, bool) {
 			Disabled bool   `json:"disabled"`
 			Home     string `json:"home"`
 		}
-		if json.Unmarshal(data, &meta) != nil || !strings.EqualFold(meta.Type, ProviderID) || meta.Disabled {
+		if json.Unmarshal(data, &meta) != nil || !strings.EqualFold(meta.Type, ProviderID) {
 			continue
 		}
-		home := ""
-		if strings.TrimSpace(meta.Home) != "" {
-			validated, err := ValidateWorkdir(meta.Home)
-			if err != nil || !SignedIn(validated) {
-				continue
-			}
-			home = validated
-		} else {
-			processHome, err := os.UserHomeDir()
-			if err != nil || !SignedIn(processHome) {
-				continue
-			}
+		home, err := ValidateWorkdir(meta.Home)
+		if err != nil {
+			continue
 		}
-		if !seen[home] {
-			seen[home] = true
-			homes = append(homes, home)
+		key := SessionHome(home)
+		homes = append(homes, AuthHome{Path: home, Fingerprint: key, Disabled: meta.Disabled})
+		if !meta.Disabled {
+			activeHomes[key]++
 		}
 	}
+	warnDuplicateHomes(authDir, activeHomes)
 	return homes, true
+}
+
+// Keep all active path aliases for process reconciliation. An empty path
+// routes to the process HOME. An unreadable directory must not retire clients.
+func enabledAgyHomes(authDir string) ([]string, bool) {
+	accounts, ok := ScanAuthHomes(authDir)
+	var homes []string
+	seen := map[string]bool{}
+	for _, account := range accounts {
+		if account.Disabled || seen[account.Path] {
+			continue
+		}
+		dir := account.Path
+		if dir == "" {
+			dir, _ = os.UserHomeDir()
+		}
+		if dir != "" && SignedIn(dir) {
+			seen[account.Path] = true
+			homes = append(homes, account.Path)
+		}
+	}
+	return homes, ok
+}
+
+var homeWarnings struct {
+	sync.Mutex
+	dir    string
+	counts map[string]int
+}
+
+// Remember only the current scan's duplicate fingerprints.
+// Keep all credential records intact, including intentional aliases.
+func warnDuplicateHomes(dir string, counts map[string]int) {
+	duplicates := make(map[string]int)
+	for key, n := range counts {
+		if key != "" && n > 1 {
+			duplicates[key] = n
+		}
+	}
+	homeWarnings.Lock()
+	prev := homeWarnings.counts
+	if dir != homeWarnings.dir {
+		prev = nil
+	}
+	homeWarnings.dir, homeWarnings.counts = dir, duplicates
+	homeWarnings.Unlock()
+	for key, n := range duplicates {
+		if prev[key] != n {
+			log.Printf("%s: WARN %d enabled auth files share the same AGY HOME (fingerprint %.12s), login and MCP capacity. Check the home fields.", PluginID, n, key)
+		}
+	}
 }
 
 func StateDir(home string) string {

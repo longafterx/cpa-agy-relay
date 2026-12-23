@@ -64,5 +64,6 @@ make build
 - [多账号管理](docs/reference.zh-CN.md#多账号管理) · [额度查询](docs/reference.zh-CN.md#用量与额度) · [会话续接](docs/reference.zh-CN.md#继续会话)
 - [工具调用的零用量和耗时指标](docs/reference.zh-CN.md#怎样判断零用量) · [启用批量调用](docs/reference.zh-CN.md#多工具交付)
 - [ACP 长提示词分段](docs/reference.zh-CN.md#acp-如何发送长提示词) · [通过 MCP 提供客户端工具](docs/reference.zh-CN.md#通过-mcp-提供客户端工具)
+- [原生 MCP 并发与账号隔离](docs/reference.zh-CN.md#原生-mcp-并发与账号隔离)
 
 AgyRelay 基于 CLIProxy Antigravity 独立维护，使用 MIT 许可证。[上游项目](https://github.com/adeebahmad01/cliproxy-antigravity) · [贡献指南](CONTRIBUTING.md) · [许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)

@@ -25,13 +25,15 @@ type Config struct {
 	EnforceLimits              bool
 	AccountsDir                string
 	// A positive limit enables ACP text segmentation. In error mode it also caps the accepted text size.
-	MaxPromptBytes          int
-	MaxPromptAction         string
-	StreamKeepaliveInterval string
-	ACPToolTransport        string
-	MCPBatch                bool
-	MCPResultTimeout        string
-	ConvDebugFile           string
+	MaxPromptBytes             int
+	MaxPromptAction            string
+	StreamKeepaliveInterval    string
+	ACPToolTransport           string
+	MCPBatch                   bool
+	MCPResultTimeout           string
+	MCPMaxConcurrent           int
+	MCPMaxConcurrentPerAccount int
+	ConvDebugFile              string
 	// AccountHome is the HOME given to agy for the account selected by CLIProxyAPI.
 	// It comes from the "home" field of the agy auth file, never from the plugin YAML.
 	AccountHome string
@@ -48,6 +50,7 @@ func DefaultConfig() Config {
 		StreamKeepaliveInterval: defaultStreamKeepalive,
 		ACPToolTransport:        "mcp",
 		MCPResultTimeout:        defaultMCPResultTimeout,
+		MCPMaxConcurrent:        defaultMCPMaxConcurrent,
 	}
 }
 
@@ -57,6 +60,7 @@ const (
 	defaultMaxPromptBytes   = 150000
 	defaultStreamKeepalive  = "15s"
 	defaultMCPResultTimeout = "5m"
+	defaultMCPMaxConcurrent = 4
 	minStreamKeepalive      = 15 * time.Second
 )
 
@@ -412,6 +416,20 @@ func ParseConfig(raw []byte) (Config, error) {
 				return Config{}, fmt.Errorf("line %d: invalid stream_keepalive_interval %q: must be at least 15s (or 0s to disable)", lineNo+1, value)
 			} else {
 				cfg.StreamKeepaliveInterval = value
+			}
+		case "mcp_max_concurrent", "mcp_max_concurrent_per_account":
+			limit, err := strconv.Atoi(value)
+			minimum := 0
+			if key == "mcp_max_concurrent" {
+				minimum = 1
+			}
+			if err != nil || limit < minimum {
+				return Config{}, fmt.Errorf("line %d: %s must be an integer >= %d", lineNo+1, key, minimum)
+			}
+			if key == "mcp_max_concurrent" {
+				cfg.MCPMaxConcurrent = limit
+			} else {
+				cfg.MCPMaxConcurrentPerAccount = limit
 			}
 		case "mcp_batch":
 			parsed, err := strconv.ParseBool(value)

@@ -1,8 +1,12 @@
 package plugin
 
 import (
+	"bytes"
+	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/longafterx/cpa-agy-relay/internal/agy"
@@ -69,5 +73,34 @@ func TestEnsureAuthFileSkipsWhenValidExists(t *testing.T) {
 	files, _ := os.ReadDir(tmpDir)
 	if len(files) != 1 {
 		t.Errorf("expected exactly 1 file in authDir, found %d", len(files))
+	}
+}
+
+func TestDuplicateHomeWarning(t *testing.T) {
+	dir, auth := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Skip(err)
+	}
+	signInAccount(t, dir, "private@example.com")
+	for name, home := range map[string]string{"a": "", "b": dir, "c": alias, "disabled": dir} {
+		data, _ := json.Marshal(map[string]any{"type": agy.ProviderID, "home": home, "disabled": name == "disabled"})
+		if err := os.WriteFile(filepath.Join(auth, name+".json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&buf)
+	for range 2 {
+		ensureAuthFile([]byte("auth-dir: "+auth), agy.DefaultConfig())
+	}
+	if s := buf.String(); strings.Count(s, "3 enabled auth files share the same AGY HOME") != 1 || strings.Contains(s, dir) || strings.Contains(s, "private@") {
+		t.Fatalf("unexpected diagnostic: %q", s)
+	}
+	if len(readAgyAuthFiles(t, auth)) != 4 {
+		t.Fatal("duplicate warning changed credentials")
 	}
 }

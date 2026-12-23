@@ -177,20 +177,14 @@ func (s *responseStream) finish(result agyResult) error {
 	if err := s.event("response."+body["status"].(string), responseObject{"response": body}); err != nil {
 		return err
 	}
-	s.closed = true
 	if result.trace != nil {
 		result.trace.firstFrame = s.firstFrame
 	}
-	measurements := result.measurements(time.Now())
-	if len(measurements) > 0 && s.req.output.CloseWithUsage != nil {
-		s.req.output.CloseWithUsage(s.req.StreamID, nil, measurements)
-	} else {
-		s.req.output.Close(s.req.StreamID, nil)
-	}
+	s.closeLocked(nil, result.measurements(time.Now()))
 	return nil
 }
 
-func (s *responseStream) closeError(err error) {
+func (s *responseStream) closeError(err error, measurements ...UsageMeasurement) {
 	s.stopKeepalive()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -204,8 +198,16 @@ func (s *responseStream) closeError(err error) {
 		body["error"] = responseObject{"code": "server_error", "message": err.Error()}
 		err = s.event("response.failed", responseObject{"response": body})
 	}
+	s.closeLocked(err, measurements)
+}
+
+func (s *responseStream) closeLocked(err error, measurements []UsageMeasurement) {
 	s.closed = true
-	s.req.output.Close(s.req.StreamID, err)
+	if len(measurements) > 0 && s.req.output.CloseWithUsage != nil {
+		s.req.output.CloseWithUsage(s.req.StreamID, err, measurements)
+	} else {
+		s.req.output.Close(s.req.StreamID, err)
+	}
 }
 
 func (s *responseStream) keepaliveFailure() error {

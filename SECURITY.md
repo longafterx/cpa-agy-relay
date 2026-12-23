@@ -42,6 +42,7 @@ To prevent command injection, binary substitution, or PATH manipulation attacks:
 - **Canonical Path Resolution**: Configured working directories (`workdir`) are cleaned and resolved to absolute paths (`filepath.Clean` and `filepath.Abs`) to prevent directory traversal (`../`).
 - **Directory Verification**: The resolved path is verified to exist and be a valid directory before execution.
 - **ACP attachments**: Images travel as ACP image blocks. File-backed media use a bounded cache with per-request references.
+- Give each independent login its own AGY home. Credential files resolving to the same HOME share CLI state and MCP capacity. The plugin warns on duplicate enabled homes and retains both credentials.
 
 ---
 

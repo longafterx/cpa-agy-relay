@@ -324,6 +324,8 @@ func ExerciseMCPRoundTrip(t *testing.T, checkAccount func([]byte)) {
 	}
 	cfg.ACPToolTransport = "mcp"
 	cfg.RequestTimeout = "12s"
+	cfg.MCPMaxConcurrent = 1
+	cfg.MCPMaxConcurrentPerAccount = 1
 	opts := agyOptions{HasTools: true}
 	req := Request{AuthID: "account", Headers: http.Header{}}
 	chat := turnRequest{Messages: []chatMessage{{Role: "user", Content: json.RawMessage(`"lookup"`)}}, Tools: []json.RawMessage{json.RawMessage(`{"type":"function","name":"lookup","description":"private_schema_marker","parameters":{"type":"object"}}`)}}

@@ -277,7 +277,7 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 	if err != nil {
 		plan.cancelCalls(req, result)
 		result.checkpoint.discard()
-		out.closeError(err)
+		out.closeError(err, result.prompt.measurements()...)
 	}
 }
 

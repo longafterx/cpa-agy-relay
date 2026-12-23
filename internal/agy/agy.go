@@ -22,6 +22,7 @@ type agyUsage struct {
 }
 
 type agyResult struct {
+	prompt           acpPromptStats
 	trace            *mcpTrace
 	window           *acpWindow
 	historyReused    int

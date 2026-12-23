@@ -69,6 +69,10 @@ func TestSeededACPFullAndFollowUp(t *testing.T) {
 		if round == 1 && result.ConversationID != lastSID {
 			t.Fatal("follow-up changed sessions")
 		}
+		values := mcpMeasurementValues(t, result.measurements(time.Now()))
+		if values["acp.prompt_bytes"] < int64(len(msg)) || values["acp.prompt_parts"] < 3 || values["acp.seed_ms"] < 150 || values["acp.seed_failures"] != 0 {
+			t.Fatalf("missing resident prompt measurements on turn %d: %v", round, values)
+		}
 		lastSID = result.ConversationID
 		want := "acp ok (" + result.ConversationID + ")"
 		if result.Response != want || deltas.String() != want {
@@ -102,17 +106,19 @@ func TestACPSeedInterruptAndVersionGate(t *testing.T) {
 	}
 	blocks := []acpPromptBlock{{"type": "text", "text": strings.Repeat("x", acpTextBudget+200)}}
 	for _, version := range []string{"", "1.5.16"} {
-		_, err := prepareACPText(context.Background(), &acpClient{agentVersion: version}, "old", blocks, cfg)
+		var stats acpPromptStats
+		_, err := prepareACPText(context.Background(), &acpClient{agentVersion: version}, "old", blocks, cfg, &stats)
 		var pe *Error
-		if !errors.As(err, &pe) || pe.HTTPStatus != 413 {
+		if !errors.As(err, &pe) || pe.HTTPStatus != 413 || stats.failures != 1 || stats.parts != 0 {
 			t.Fatalf("unsupported agent version %q: %v", version, err)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
+	var interrupted acpPromptStats
 	go func() {
-		_, err := prepareACPText(ctx, c, "test-session", blocks, cfg)
+		_, err := prepareACPText(ctx, c, "test-session", blocks, cfg, &interrupted)
 		done <- err
 	}()
 	deadline := time.Now().Add(4 * time.Second)
@@ -128,6 +134,9 @@ func TestACPSeedInterruptAndVersionGate(t *testing.T) {
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
+	}
+	if interrupted.failures != 1 || interrupted.parts != 1 {
+		t.Fatalf("unexpected cancelled prefix stats: %+v", interrupted)
 	}
 }
 
@@ -146,7 +155,8 @@ func TestACPSeedWaitsForWriteAndLimitsCancelRetries(t *testing.T) {
 		dead:     make(chan struct{}),
 	}
 	done := make(chan error, 1)
-	go func() { done <- sendACPSeed(ctx, c, "seed", "prefix") }()
+	var stats acpPromptStats
+	go func() { done <- sendACPSeed(ctx, c, "seed", "prefix", &stats) }()
 	var prompt acpWriteReq
 	select {
 	case prompt = <-c.writeCh:
@@ -179,7 +189,7 @@ func TestACPSeedWaitsForWriteAndLimitsCancelRetries(t *testing.T) {
 			count++
 		case <-timer.C:
 			c.dispatch(acpMessage{ID: request.ID, Result: json.RawMessage(`{"stopReason":"cancelled"}`)})
-			if err := <-done; err != nil || count == 0 || count > 4 {
+			if err := <-done; err != nil || count == 0 || count > 4 || stats.cancels != int64(count) {
 				t.Fatalf("cancel count %d, error %v", count, err)
 			}
 			return
@@ -200,20 +210,25 @@ func TestACPSeedKeepsAttachmentsOnFinalPrompt(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	final, err := prepareACPText(ctx, c, "media", blocks, cfg)
+	var stats acpPromptStats
+	final, err := prepareACPText(ctx, c, "media", blocks, cfg, &stats)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(final) != 2 || final[1]["data"] != "AQID" || blocks[0]["text"] != text {
 		t.Fatal("final media or original prompt was modified")
 	}
+	if stats.parts != 2 || stats.bytes != int64(len(text)+len(seedContinues)+len(seedContinued)) || stats.failures != 0 {
+		t.Fatalf("unexpected split metrics: %+v", stats)
+	}
 	prefixes, err := os.ReadFile(promptLog)
 	if err != nil || len(prefixes) == 0 || strings.Contains(string(prefixes), "AQID") {
 		t.Fatalf("invalid media delivery on a prefix, log read error %v", err)
 	}
 	cfg.MaxPromptBytes = 0
-	inline, err := prepareACPText(ctx, &acpClient{}, "legacy", blocks, cfg)
-	if err != nil || inline[0]["text"] != text {
+	stats = acpPromptStats{}
+	inline, err := prepareACPText(ctx, &acpClient{}, "legacy", blocks, cfg, &stats)
+	if err != nil || inline[0]["text"] != text || stats.parts != 1 || stats.bytes != int64(len(text)) || stats.seedTime != 0 {
 		t.Fatalf("disabled splitting should send the full inline prompt, error %v", err)
 	}
 }

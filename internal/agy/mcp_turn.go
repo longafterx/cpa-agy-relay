@@ -17,6 +17,7 @@ import (
 )
 
 type mcpTurn struct {
+	prompt        acpPromptStats
 	usage         mcpTurnUsage
 	sink          *acpSink
 	indexHistory  bool
@@ -30,6 +31,7 @@ type mcpTurn struct {
 	cancel        context.CancelFunc
 	scope         string
 	home          string
+	account       string // SessionHome fingerprint shared by credential aliases.
 	bridge        *mcpBridge
 	text          chan string
 	done          chan struct{}
@@ -237,11 +239,31 @@ func (p *acpPlan) routeMCP(req Request) error {
 	if _, err := p.ensureFull(); err != nil {
 		return err
 	}
-	if _, err := mcpTurns.claim(id, scope); err != nil {
+	return p.reserveNative(req, id)
+}
+
+func (p *acpPlan) reserveNative(req Request, replaceID string) error {
+	// This lifetime spans multiple HTTP requests while the client runs tools.
+	cfg, opts, chat := p.cfg, p.opts, p.chatReq
+	life, cancel := context.WithTimeout(context.Background(), requestTimeout(cfg))
+	t := &mcpTurn{
+		identities: chat.identities, directives: chat.cacheScope(),
+		authID: req.AuthID, home: cfg.AccountHome, scope: mcpScope(req, cfg, opts),
+		resultTimeout: cfg.MCPResultTimeout,
+		indexHistory:  opts.ConversationID == "" && p.canIndexNative(req),
+		ctx:           life, cancel: cancel, text: make(chan string), done: make(chan struct{}),
+	}
+	var err error
+	if replaceID == "" {
+		err = mcpTurns.start(t, cfg)
+	} else {
+		err = mcpTurns.replace(replaceID, t)
+	}
+	if err != nil {
+		cancel()
 		return err
 	}
-	w.turn.cancel()
-	<-w.turn.done
+	p.reservedNative = t
 	return nil
 }
 
@@ -286,6 +308,17 @@ func (p *acpPlan) executeNativeMCP(
 		return w.turn.next(ctx, trace, chat.Messages, chat.requiredTool, onText)
 	}
 	trace.tier = p.nativeCatalog.tier
+	// Capacity rejection must not consume a single-use history checkpoint.
+	if p.reservedNative == nil {
+		if err := p.reserveNative(req, ""); err != nil {
+			return agyResult{}, err
+		}
+	}
+	t := p.reservedNative
+	life, cancel := t.ctx, t.cancel
+	if err := life.Err(); err != nil {
+		return agyResult{}, err
+	}
 	checkpoint, release := p.takeNative(req)
 	attempt := opts
 	var pages *mcpPages
@@ -315,23 +348,7 @@ func (p *acpPlan) executeNativeMCP(
 	}
 	paths := p.mediaRefs // The native turn owns these until its last result.
 	p.mediaRefs = nil
-	// The upstream turn outlives the first HTTP response while Codex executes a tool.
-	life, cancel := context.WithTimeout(context.Background(), requestTimeout(cfg))
-	t := &mcpTurn{
-		identities: chat.identities, directives: chat.cacheScope(),
-		authID: req.AuthID, home: cfg.AccountHome, scope: scope,
-		resultTimeout: cfg.MCPResultTimeout,
-		indexHistory:  opts.ConversationID == "" && p.canIndexNative(req),
-		ctx:           life, cancel: cancel, text: make(chan string), done: make(chan struct{}),
-	}
-	if err := mcpTurns.start(t); err != nil {
-		if release != nil {
-			release()
-		}
-		cancel()
-		releaseMediaRefs(paths)
-		return agyResult{}, err
-	}
+	p.reservedNative = nil // Worker cleanup now owns the slot.
 	// Keep the HTTP stream uncommitted while model discovery can still fail.
 	// Only the selected attempt publishes a bridge to next().
 	ready := make(chan struct{})
@@ -386,6 +403,11 @@ func (p *acpPlan) executeNativeMCP(
 		onPromptStart()
 	}
 	result, err := t.next(ctx, trace, chat.Messages, chat.requiredTool, onText)
+	// The first tool or worker completion publishes the seed statistics.
+	// A cancelled HTTP request can return earlier while the worker is writing.
+	if result.trace != nil {
+		result.prompt = t.prompt
+	}
 	if release != nil && *t.sessionID.Load() == checkpoint.ref.id {
 		result.historyReused = lastAssistantIndex(chat.Messages) + 1
 	}
@@ -490,7 +512,7 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, cata
 		t.usage = startMCPUsage(cfg.AccountHome, sid, opts.ConversationID != "")
 		t.usage.reader = catalog.reader
 	}
-	blocks, err = prepareACPText(t.ctx, c, sid, blocks, cfg)
+	blocks, err = prepareACPText(t.ctx, c, sid, blocks, cfg, &t.prompt)
 	if err != nil {
 		return agyResult{}, c.wrapErr(err)
 	}

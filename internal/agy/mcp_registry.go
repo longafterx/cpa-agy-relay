@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-const maxMCPTurns = 4
-
 // Each handoff has its own wait, but never extends the original turn.
 func (t *mcpTurn) resultWait() time.Duration {
 	wait, err := time.ParseDuration(t.resultTimeout)
@@ -41,14 +39,72 @@ var mcpTurns = mcpTurnRegistry{
 	waiting: make(map[string]*mcpWaiter),
 }
 
-func (r *mcpTurnRegistry) start(t *mcpTurn) error {
+// Local capacity is shared by credentials. Rotating or cooling a healthy
+// credential on this 503 cannot make a new slot, so stop this request only.
+func mcpBusy(reason string) error {
+	return NewError(CodeRequestScoped, "mcp_busy: "+reason+". Retry shortly.", http.StatusServiceUnavailable)
+}
+
+func (r *mcpTurnRegistry) start(t *mcpTurn, cfg Config) error {
+	t.account = SessionHome(t.home) // Resolve aliases outside the registry lock.
+	limit := cfg.MCPMaxConcurrent
+	if limit <= 0 {
+		limit = defaultMCPMaxConcurrent
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.live) >= maxMCPTurns {
-		return newRetryableError("mcp_busy", "all native MCP sessions are in use", http.StatusServiceUnavailable)
+	if len(r.live) >= limit {
+		return mcpBusy("all native MCP sessions are in use")
+	}
+	if remaining := cfg.MCPMaxConcurrentPerAccount; remaining > 0 {
+		for turn := range r.live {
+			if turn.account == t.account {
+				remaining--
+				if remaining == 0 {
+					return mcpBusy("this account has no free native MCP sessions")
+				}
+			}
+		}
 	}
 	r.live[t] = true
 	return nil
+}
+
+// A catalog change replaces the process, not the client turn. Transfer the
+// existing slot with the claim, then stop the old process outside the lock.
+func (r *mcpTurnRegistry) replace(id string, next *mcpTurn) error {
+	r.mu.Lock()
+	w, err := r.lookupLocked(id, next.scope)
+	if err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	r.removeLocked(w)
+	delete(r.live, w.turn)
+	next.account = w.turn.account
+	r.live[next] = true
+	r.mu.Unlock()
+	w.turn.cancel()
+	<-w.turn.done
+	return nil
+}
+
+// MCPBusyHomes is a scheduling hint. start always checks both limits again.
+func MCPBusyHomes(limit int) map[string]bool {
+	if limit <= 0 {
+		return nil
+	}
+	busy := make(map[string]bool)
+	counts := make(map[string]int)
+	mcpTurns.mu.Lock()
+	defer mcpTurns.mu.Unlock()
+	for t := range mcpTurns.live {
+		counts[t.account]++
+		if counts[t.account] >= limit {
+			busy[t.account] = true
+		}
+	}
+	return busy
 }
 
 func (r *mcpTurnRegistry) finish(t *mcpTurn) {

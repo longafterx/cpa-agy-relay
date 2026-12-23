@@ -262,3 +262,26 @@ stream_keepalive_interval: 15s
 		}
 	}
 }
+
+func TestMCPConcurrencyConfig(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, yaml      string
+		global, account int
+	}{
+		{"defaults", "", 4, 0},
+		{"custom", "mcp_max_concurrent: 7\nmcp-max-concurrent-per-account: 3", 7, 3},
+		{"single slot", "mcp-max-concurrent: 1\nmcp_max_concurrent_per_account: 0", 1, 0},
+		{"global zero", "mcp_max_concurrent: 0", 0, 0},
+		{"global negative", "mcp_max_concurrent: -1", 0, 0},
+		{"account negative", "mcp_max_concurrent_per_account: -1", 0, 0},
+		{"non-integer", "mcp_max_concurrent_per_account: 1.5", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ParseConfig([]byte(tc.yaml))
+			if (err != nil) != (tc.global == 0) || cfg.MCPMaxConcurrent != tc.global || cfg.MCPMaxConcurrentPerAccount != tc.account {
+				t.Fatalf("limits = %d, %d, err = %v", cfg.MCPMaxConcurrent, cfg.MCPMaxConcurrentPerAccount, err)
+			}
+		})
+	}
+}

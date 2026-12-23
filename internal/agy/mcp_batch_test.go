@@ -163,7 +163,7 @@ func ExerciseBatchRoundTrip(t *testing.T, check func([]byte, bool)) {
 	sid := "fixture"
 	turn := &mcpTurn{authID: req.AuthID, ctx: ctx, cancel: cancel, scope: scope, bridge: &mcpBridge{catalog: c}, identities: chat.identities, done: make(chan struct{})}
 	turn.sessionID.Store(&sid)
-	if err = mcpTurns.start(turn); err != nil {
+	if err = mcpTurns.start(turn, cfg); err != nil {
 		t.Fatal(err)
 	}
 	defer mcpTurns.finish(turn)
@@ -281,7 +281,7 @@ func TestBatchLifetime(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			turn := &mcpTurn{ctx: ctx, cancel: cancel}
-			if err := r.start(turn); err != nil {
+			if err := r.start(turn, DefaultConfig()); err != nil {
 				t.Fatal(err)
 			}
 			defer r.finish(turn)
@@ -336,7 +336,7 @@ func TestMCPResultTimeoutExpiresWholeBatch(t *testing.T) {
 	defer cancel()
 	r := mcpTurnRegistry{live: map[*mcpTurn]bool{}, waiting: map[string]*mcpWaiter{}}
 	turn := &mcpTurn{ctx: ctx, cancel: cancel, resultTimeout: cfg.MCPResultTimeout}
-	if err := r.start(turn); err != nil {
+	if err := r.start(turn, cfg); err != nil {
 		t.Fatal(err)
 	}
 	defer r.finish(turn)

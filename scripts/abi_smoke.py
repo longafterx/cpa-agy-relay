@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import hashlib
 import json
 import os
 import pathlib
@@ -12,6 +13,7 @@ import queue
 import stat
 import sys
 import tempfile
+import time
 
 
 class Buffer(ctypes.Structure):
@@ -63,6 +65,7 @@ def make_mock_agy(root: pathlib.Path) -> pathlib.Path:
 import json
 import pathlib
 import sys
+import time
 import uuid
 
 def emit(value):
@@ -95,8 +98,16 @@ for line in sys.stdin:
     if method == "initialize":
         load_only = (pathlib.Path(__file__).parent / "load-only").exists()
         capabilities = dict(loadSession=True) if load_only else dict(sessionCapabilities=dict(resume={}))
-        result = dict(protocolVersion=1, agentInfo=dict(version="1.5.23"), agentCapabilities=capabilities)
+        version = "1.5.16" if (pathlib.Path.home() / "old-version").exists() else "1.5.23"
+        result = dict(protocolVersion=1, agentInfo=dict(version=version), agentCapabilities=capabilities)
     elif method == "session/new":
+        hold = pathlib.Path(__file__).parent / "hold"
+        if hold.exists():
+            hold.with_name("occupied").touch()
+            for _ in range(1000):
+                if not hold.exists():
+                    break
+                time.sleep(0.01)
         sid = str(uuid.uuid4())
         live.add(sid)
         result = dict(sessionId=sid, models=dict(availableModels=models), configOptions=[
@@ -213,6 +224,8 @@ def main() -> int:
         assert fields["request_timeout"]["Default"] == "30m"
         assert fields["mcp_batch"]["Default"] is False
         assert fields["mcp_result_timeout"]["Default"] == "5m"
+        assert fields["mcp_max_concurrent"]["Default"] == 4
+        assert fields["mcp_max_concurrent_per_account"]["Default"] == 0
         assert fields["acp_tool_transport"]["Default"] == "mcp"
         assert fields["acp_tool_transport"]["EnumValues"] == ["mcp", "prompt"]
         for name, field in fields.items():
@@ -270,6 +283,9 @@ def main() -> int:
             raise RuntimeError(f"unexpected assistant content: {content!r}")
         if openai_payload["usage"]["total_tokens"] != 13:
             raise RuntimeError(f"unexpected usage: {openai_payload['usage']}")
+        assert "usage_measurements" not in openai_payload
+        metrics = {m["name"]: m["value"] for m in execution["result"]["usage_measurements"]}
+        assert metrics["acp.prompt_parts"] == 1 and metrics["acp.seed_ms"] == 0, metrics
         conversation_id = openai_payload.get("conversation_id", "")
         if not conversation_id.startswith("agy.v1."):
             raise RuntimeError(f"expected conversation_id in payload: {openai_payload}")
@@ -302,6 +318,7 @@ def main() -> int:
                 chunks.append(base64.b64decode(event["payload"]))
             if stream_id == "accept":
                 assert not event.get("error"), event
+                assert event["usage_measurements"] == execution["result"]["usage_measurements"]
                 frames = [json.loads(frame.split(b"data: ", 1)[1]) for frame in chunks]
                 assert [e["sequence_number"] for e in frames] == list(range(len(frames))), frames
                 assert frames[0]["type"] == "response.created" and frames[-1]["type"] == "response.completed"
@@ -310,6 +327,27 @@ def main() -> int:
                 assert frames[-1]["response"]["usage"] == openai_payload["usage"]
             else:
                 assert event["error_detail"]["message"] == "closed: stream closed", event
+
+        # Prefix metrics stay in the host envelope, even on a pre-stream failure.
+        long_input = "x" * (120 * 1024)
+        long_req = dict(Model=response_request["model"], Payload=base64.b64encode(
+            json.dumps(dict(response_request, input=long_input)).encode()).decode())
+        rc, seeded = call("executor.execute", long_req)
+        assert rc == 0 and seeded["ok"], seeded
+        metrics = {m["name"]: m["value"] for m in seeded["result"]["usage_measurements"]}
+        assert metrics["acp.prompt_parts"] == 2 and metrics["acp.prompt_bytes"] > len(long_input), metrics
+        assert metrics["acp.seed_ms"] >= 150 and metrics["acp.seed_failures"] == 0, metrics
+        assert json.loads(base64.b64decode(seeded["result"]["Payload"]))["usage"] == openai_payload["usage"]
+        old_home = root / "old-agent"
+        old_home.mkdir()
+        (old_home / "old-version").touch()
+        rc, _ = call("executor.execute_stream", dict(long_req, stream_id="old", AuthMetadata=dict(home=str(old_home))))
+        assert rc == 0
+        method, event = events.get(timeout=10)
+        assert method == b"host.stream.close" and event["stream_id"] == "old", event
+        assert event["error_detail"]["http_status"] == 413 and event["error_detail"]["code"] == "request_scoped", event
+        metrics = {m["name"]: m["value"] for m in event["usage_measurements"]}
+        assert metrics["acp.seed_failures"] == 1 and metrics["acp.prompt_parts"] == metrics["acp.prompt_bytes"] == 0, metrics
 
         # CPA uses the first host callback and the structured retry hint to schedule a failed stream.
         for model, status in [("absent-model", 404), ("mock-model-high", 503)]:
@@ -332,6 +370,70 @@ def main() -> int:
                 (root / "empty-catalog").unlink()
             else:
                 assert detail["code"] == "model_not_found" and not detail.get("retryable"), detail
+
+        # Hold a native setup before its first frame. Both executor paths must
+        # signal local capacity without cooling the credential or rotating it.
+        limited = config + b"mcp_max_concurrent: 2\nmcp_max_concurrent_per_account: 1\n"
+        assert call("plugin.reconfigure", {"config_yaml": base64.b64encode(limited).decode()})[0] == 0
+        hold = root / "hold"
+        hold.touch()
+        model = "agy-relay/absent-model"
+        wire = base64.b64encode(json.dumps(dict(probe, model=model)).encode()).decode()
+        busy_req = dict(Model=model, Payload=wire, AuthID="one", AuthMetadata=dict(home=str(root)))
+        rc, _ = call("executor.execute_stream", dict(busy_req, stream_id="occupied"))
+        assert rc == 0
+        try:
+            for _ in range(500):
+                if (root / "occupied").exists():
+                    break
+                time.sleep(0.01)
+            assert (root / "occupied").exists()
+            rc, hints = call("request.intercept_before", dict(Body=wire))
+            assert rc == 0
+            home = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
+            candidates = [dict(ID=i, Provider="agy-relay", Attributes=dict(agy_session_home=h))
+                          for i, h in [("one", home), ("alias", home), ("free", "other-home")]]
+            rc, decision = call("scheduler.pick", dict(Provider="agy-relay", Options=hints["result"], Candidates=candidates))
+            assert rc == 0 and not decision["result"]["Handled"]
+            assert decision["result"]["ExcludeCandidates"] == ["one", "alias"], decision
+            rc, full = call("scheduler.pick", dict(Provider="agy-relay", Options=hints["result"], Candidates=candidates[:2]))
+            assert rc == 0 and full["result"] == {"Handled": False}, full
+            bound = {"Headers": {**hints["result"]["Headers"], "X-Agy-Conversation-Id": [conversation_id]}}
+            rc, pick = call("scheduler.pick", dict(Provider="agy-relay", Options=bound, Candidates=candidates))
+            assert rc == 0 and pick["result"]["AuthID"] in ("one", "alias"), pick
+            bound["Headers"]["X-Agy-Continue-On-Another-Account"] = ["true"]
+            rc, pick = call("scheduler.pick", dict(Provider="agy-relay", Options=bound, Candidates=candidates))
+            assert rc == 0 and pick["result"]["AuthID"] == "free", pick
+            # Unrelated providers and ordinary text cannot opt into this scheduling hint.
+            for other_model, body in [("codex/another", wire), (model, base64.b64encode(b'{"input":"hi"}').decode())]:
+                rc, clean = call("request.intercept_before", dict(Model=other_model, Body=body, Headers=hints["result"]["Headers"]))
+                assert rc == 0 and clean["result"] == {"ClearHeaders": ["X-Agy-Relay-Mcp-New"]}, clean
+            rc, refused = call("executor.execute", dict(busy_req, AuthID="alias"))
+            assert not refused["ok"], refused
+            rc, _ = call("executor.execute_stream", dict(busy_req, stream_id="busy"))
+            assert rc == 0
+            method, event = events.get(timeout=5)
+            assert method == b"host.stream.close" and event["stream_id"] == "busy", event
+            assert event["error_detail"] == refused["error"]
+            detail = refused["error"]
+            assert detail["code"] == "request_scoped" and detail["http_status"] == 503, detail
+            assert "mcp_busy" in detail["message"] and not detail.get("retryable"), detail
+
+            # Reducing the global limit leaves the running worker intact.
+            tighter = config + b"mcp_max_concurrent: 1\n"
+            assert call("plugin.reconfigure", {"config_yaml": base64.b64encode(tighter).decode()})[0] == 0
+            other = dict(busy_req, AuthID="free", AuthMetadata=dict(home=str(old_home)))
+            rc, full = call("executor.execute", other)
+            assert not full["ok"] and full["error"]["code"] == "request_scoped", full
+            assert full["error"]["http_status"] == 503 and not full["error"].get("retryable"), full
+        finally:
+            hold.unlink()
+        method, event = events.get(timeout=10)
+        assert method == b"host.stream.close" and event["stream_id"] == "occupied"
+        assert event["error_detail"]["code"] == "model_not_found", event
+        rc, after = call("executor.execute", other)
+        assert not after["ok"] and after["error"]["code"] == "model_not_found", after
+        assert call("plugin.reconfigure", {"config_yaml": base64.b64encode(config).decode()})[0] == 0
 
         # Retire the resident and resume with each capability supported by the official CLI.
         response_request["conversation_id"] = conversation_id

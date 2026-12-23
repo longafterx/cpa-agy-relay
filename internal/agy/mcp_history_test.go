@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -203,5 +204,44 @@ func TestMCPPagedBatchHistory(t *testing.T) {
 	messages[2].Content = json.RawMessage(`[{"type":"input_image","image_url":"https://example.invalid/private"}]`)
 	if pages, _ := cp.restorePages(messages, "reader"); pages != nil {
 		t.Fatal("accepted media for page restoration")
+	}
+}
+
+// A local admission refusal must leave a matching follow-up reusable.
+func TestMCPBusyPreservesHistory(t *testing.T) {
+	defer dropAllConvs()
+	req := Request{AuthID: "B"}
+	chat, cat := batchCatalog(t, batchToolSpec, "", false)
+	chat.Messages[0].Content = mustRawText(t, strings.Repeat("x", 220000))
+	plan := acpPlan{cfg: DefaultConfig(), chatReq: chat, nativeCatalog: &cat}
+	cp := reserveMCPCheckpoint("", "sid", &mcpPages{})
+	plan.retainNative(req, agyResult{Response: "done", checkpoint: cp})
+	plan.chatReq.Messages = append(plan.chatReq.Messages, chatMessage{Role: "assistant", Content: mustRawText(t, "done")}, chatMessage{Role: "user", Content: mustRawText(t, "next")})
+	defer plan.release()
+	home := t.TempDir()
+	for i := range 4 {
+		turn := &mcpTurn{authID: "A", home: home}
+		if i == 3 {
+			turn.authID, turn.home = req.AuthID, plan.cfg.AccountHome
+		}
+		if err := mcpTurns.start(turn, DefaultConfig()); err != nil {
+			t.Fatal(err)
+		}
+		defer mcpTurns.finish(turn)
+	}
+	checkBusy := func() {
+		t.Helper()
+		_, err := plan.executeNativeMCP(context.Background(), req, nil, func() { t.Error("stream committed before admission") })
+		if pe := AsError(err); pe.HTTPStatus != 503 || pe.Code != CodeRequestScoped || pe.Retryable {
+			t.Fatalf("expected request-scoped capacity refusal, got %+v", *pe)
+		}
+	}
+	checkBusy() // Global limit reached.
+	plan.cfg.MCPMaxConcurrent, plan.cfg.MCPMaxConcurrentPerAccount = 5, 1
+	checkBusy() // Global slot available but B is at its own limit.
+	if got, release := plan.takeNative(req); got == nil {
+		t.Fatal("busy request consumed the reusable conversation")
+	} else {
+		release()
 	}
 }

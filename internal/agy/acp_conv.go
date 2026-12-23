@@ -153,20 +153,22 @@ func dropAllConvs() {
 // acpPlan carries the prompts for a request: when a stored session matches the history, only
 // follow is built up front so historical attachment URLs are only fetched on a cache miss/replay.
 type acpPlan struct {
-	nativeCatalog *mcpCatalog
-	resumeNative  []chatMessage
-	full          []acpPromptBlock
-	hasFull       bool
-	follow        []acpPromptBlock
-	reuse         *acpConv
-	scope         string
-	promptCatalog *promptCatalog
-	chatReq       turnRequest
-	opts          agyOptions
-	cfg           Config
-	debug         string
-	releaseClaim  func()
-	mediaRefs     []string
+	promptStats    acpPromptStats
+	reservedNative *mcpTurn // Owned by the plan until the worker starts.
+	nativeCatalog  *mcpCatalog
+	resumeNative   []chatMessage
+	full           []acpPromptBlock
+	hasFull        bool
+	follow         []acpPromptBlock
+	reuse          *acpConv
+	scope          string
+	promptCatalog  *promptCatalog
+	chatReq        turnRequest
+	opts           agyOptions
+	cfg            Config
+	debug          string
+	releaseClaim   func()
+	mediaRefs      []string
 }
 
 func (p *acpPlan) ensureFull() ([]acpPromptBlock, error) {
@@ -184,6 +186,11 @@ func (p *acpPlan) ensureFull() ([]acpPromptBlock, error) {
 }
 
 func (p *acpPlan) release() {
+	if t := p.reservedNative; t != nil {
+		t.cancel()
+		mcpTurns.finish(t)
+		p.reservedNative = nil
+	}
 	if p.releaseClaim != nil {
 		p.releaseClaim()
 		p.releaseClaim = nil

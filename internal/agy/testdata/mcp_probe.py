@@ -65,7 +65,7 @@ class Model(BaseHTTPRequestHandler):
                 self.server.page_sent = True
                 args = {"result_id": ref[1], "offset": 64000, "limit": 2048, "toolSummary": "Read missing result"}
                 parts = [{"functionCall": {"name": reader, "args": args}, "thoughtSignature": "dGVzdA=="}]
-            elif names and not self.server.batch_sent:
+            elif names and not self.server.batch_sent and "end of question" in history:
                 self.server.batch_sent = True
                 parts = [{"functionCall": {"name": names[0], "args": {"toolSummary": "Check result"}}, "thoughtSignature": "dGVzdA=="}]
         elif names and not self.server.batch_sent:

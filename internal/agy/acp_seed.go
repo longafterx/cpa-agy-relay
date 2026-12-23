@@ -24,16 +24,51 @@ func supportsACPSeeds(version string) bool {
 	return n == 3 && (major > 1 || major == 1 && (minor > 5 || minor == 5 && patch >= 17))
 }
 
+// Each HTTP request reports its own text traffic, including continuation
+// markers. An MCP result handoff does not send a new ACP prompt.
+type acpPromptStats struct {
+	bytes, parts, cancels, failures int64
+	seedTime                        time.Duration
+}
+
+func (s *acpPromptStats) addPart(text string) {
+	s.bytes += int64(len(text))
+	s.parts++
+}
+
+func (s acpPromptStats) measurements() []UsageMeasurement {
+	if s.parts == 0 && s.failures == 0 {
+		return nil
+	}
+	return []UsageMeasurement{
+		{"acp.prompt_bytes", s.bytes, "bytes"},
+		{"acp.prompt_parts", s.parts, "prompts"},
+		{"acp.seed_ms", s.seedTime.Milliseconds(), "ms"},
+		{"acp.seed_cancel_count", s.cancels, "calls"},
+		{"acp.seed_failures", s.failures, "attempts"},
+	}
+}
+
 // The renderers put the entire conversation in the first text block, followed by
 // real media blocks. Keep media on the final prompt, where it can be acted on.
-func prepareACPText(ctx context.Context, c *acpClient, sid string, blocks []acpPromptBlock, cfg Config) ([]acpPromptBlock, error) {
-	if len(blocks) == 0 || cfg.MaxPromptBytes == 0 {
+func prepareACPText(ctx context.Context, c *acpClient, sid string, blocks []acpPromptBlock, cfg Config, stats *acpPromptStats) (_ []acpPromptBlock, err error) {
+	if len(blocks) == 0 {
 		return blocks, nil
 	}
 	text, _ := blocks[0]["text"].(string)
-	if len(text) <= acpTextBudget {
+	if cfg.MaxPromptBytes == 0 || len(text) <= acpTextBudget {
+		stats.addPart(text)
 		return blocks, nil
 	}
+	started := time.Now()
+	defer func() {
+		stats.seedTime += time.Since(started)
+		if err != nil {
+			stats.failures++
+			// Failed non-streaming RPCs have no measurement envelope.
+			log.Printf("%s: ACP prefix failed measurements=%v", PluginID, stats.measurements())
+		}
+	}()
 	if !supportsACPSeeds(c.agentVersion) {
 		return nil, NewError(CodeRequestScoped, "oversized ACP text requires agy 1.5.17+ for lossless delivery", http.StatusRequestEntityTooLarge)
 	}
@@ -51,7 +86,7 @@ func prepareACPText(ctx context.Context, c *acpClient, sid string, blocks []acpP
 	// No response sink is registered yet: intermediate assistant updates, even
 	// if the cancel loses the race, must never become client text or tool calls.
 	for _, prefix := range parts[:len(parts)-1] {
-		if err := sendACPSeed(ctx, c, sid, prefix); err != nil {
+		if err := sendACPSeed(ctx, c, sid, prefix, stats); err != nil {
 			return nil, err
 		}
 	}
@@ -62,6 +97,7 @@ func prepareACPText(ctx context.Context, c *acpClient, sid string, blocks []acpP
 		return nil, ctx.Err()
 	}
 	final := append([]acpPromptBlock(nil), blocks...)
+	stats.addPart(parts[len(parts)-1])
 	final[0] = acpPromptBlock{"type": "text", "text": parts[len(parts)-1]}
 	return final, nil
 }
@@ -84,7 +120,7 @@ func splitACPText(text string) []string {
 	return append(parts, prefix+text)
 }
 
-func sendACPSeed(ctx context.Context, c *acpClient, sid, text string) error {
+func sendACPSeed(ctx context.Context, c *acpClient, sid, text string, stats *acpPromptStats) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -93,6 +129,11 @@ func sendACPSeed(ctx context.Context, c *acpClient, sid, text string) error {
 	})
 	if err != nil {
 		return err
+	}
+	stats.addPart(text)
+	cancel := func() {
+		stats.cancels++
+		c.notify("session/cancel", map[string]any{"sessionId": sid})
 	}
 	// A cancel can arrive before agy starts generation. Retry with backoff:
 	// every notification starts real cancellation work inside the language server.
@@ -116,12 +157,12 @@ func sendACPSeed(ctx context.Context, c *acpClient, sid, text string) error {
 				return fmt.Errorf("agy did not accept ACP prefix: stopReason %q", result.StopReason)
 			}
 		case <-timer.C:
-			c.notify("session/cancel", map[string]any{"sessionId": sid})
+			cancel()
 			delay = min(2*delay, 4*time.Second)
 			timer.Reset(delay)
 		case <-ctx.Done():
 			c.forget(id)
-			c.notify("session/cancel", map[string]any{"sessionId": sid})
+			cancel()
 			return ctx.Err()
 		}
 	}

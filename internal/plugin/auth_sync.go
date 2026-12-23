@@ -17,38 +17,16 @@ const accountFilePrefix = agy.ProviderID + "-"
 // so CLIProxyAPI schedules the accounts like any other multi-credential provider.
 func ensureAuthFile(configYAML []byte, cfg agy.Config) {
 	authDir := agy.ResolveAuthDir(configYAML)
-	if authDir == "" {
-		return
-	}
-	if info, err := os.Stat(authDir); err != nil || !info.IsDir() {
-		return
-	}
-
-	// Check which agy auth files already exist.
-	entries, err := os.ReadDir(authDir)
-	if err != nil {
+	accounts, ok := agy.ScanAuthHomes(authDir)
+	if !ok {
 		return
 	}
 
 	knownHomes := map[string]bool{}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
-			continue
-		}
-		filePath := filepath.Join(authDir, entry.Name())
-		data, errRead := os.ReadFile(filePath)
-		if errRead != nil {
-			continue
-		}
-		var meta struct {
-			Type string `json:"type"`
-			Home string `json:"home"`
-		}
-		if errParse := json.Unmarshal(data, &meta); errParse == nil && strings.EqualFold(meta.Type, agy.ProviderID) {
-			if home, errHome := agy.ValidateWorkdir(meta.Home); errHome == nil && home != "" {
-				knownHomes[home] = true
-				_ = markAuthFileIssued(home)
-			}
+	for _, account := range accounts {
+		knownHomes[account.Fingerprint] = true
+		if account.Path != "" {
+			_ = markAuthFileIssued(account.Path)
 		}
 	}
 
@@ -69,7 +47,8 @@ func syncAccountAuthFiles(authDir, accountsDir string, knownHomes map[string]boo
 			continue
 		}
 		home := filepath.Join(accountsDir, entry.Name())
-		if knownHomes[home] || authFileIssued(home) || !agy.SignedIn(home) {
+		key := agy.SessionHome(home)
+		if knownHomes[key] || authFileIssued(home) || !agy.SignedIn(home) {
 			continue
 		}
 		email := emailFromHome(home)
@@ -84,7 +63,7 @@ func syncAccountAuthFiles(authDir, accountsDir string, knownHomes map[string]boo
 			}
 		}
 		if writeAgyAuthFile(targetPath, email, home) {
-			knownHomes[home] = true
+			knownHomes[key] = true
 		}
 	}
 }
