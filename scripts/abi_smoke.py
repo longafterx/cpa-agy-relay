@@ -129,6 +129,10 @@ for line in sys.stdin:
         if "next turn" in transcript:
             assert previous.exists() and transcript == "next turn"
         previous.touch()
+        if transcript != "next turn":
+            for used in (0, 42, 31):
+                emit(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=sid, update=dict(
+                    sessionUpdate="usage_update", used=used, size=100))))
         emit(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=sid, update=dict(
             sessionUpdate="agent_message_chunk", content=dict(type="text", text="mock response")))))
         result = dict(stopReason="end_turn", usage=dict(inputTokens=8, cachedReadTokens=2,
@@ -284,6 +288,7 @@ def main() -> int:
         if openai_payload["usage"]["total_tokens"] != 13:
             raise RuntimeError(f"unexpected usage: {openai_payload['usage']}")
         assert "usage_measurements" not in openai_payload
+        assert openai_payload["agy_context"] == {"used": 31, "size": 100}
         metrics = {m["name"]: m["value"] for m in execution["result"]["usage_measurements"]}
         assert metrics["acp.prompt_parts"] == 1 and metrics["acp.seed_ms"] == 0, metrics
         conversation_id = openai_payload.get("conversation_id", "")
@@ -325,6 +330,7 @@ def main() -> int:
                 assert "".join(e["delta"] for e in frames if e["type"] == "response.output_text.delta") == content
                 assert frames[-1]["response"]["output"][0]["content"][0]["text"] == content
                 assert frames[-1]["response"]["usage"] == openai_payload["usage"]
+                assert frames[-1]["response"]["agy_context"] == openai_payload["agy_context"]
             else:
                 assert event["error_detail"]["message"] == "closed: stream closed", event
 
@@ -455,6 +461,7 @@ def main() -> int:
             assert rc == 0 and execution.get("ok"), execution
             resumed = json.loads(base64.b64decode(execution["result"]["Payload"]))
             assert resumed["conversation_id"] == conversation_id, resumed
+            assert "agy_context" not in resumed, resumed
             assert resumed["output"][0]["content"][0]["text"] == "mock response", resumed
 
         # A client prompt must never be expanded as an agy slash command.
