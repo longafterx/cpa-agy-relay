@@ -6,12 +6,16 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
-// finishPrompt holds the original session and deadline through a single format correction.
+// maxEchoedToolName bounds a model-invented tool name in logs, errors and the correction prompt.
+const maxEchoedToolName = 64
+
+// finishPrompt holds the original session and deadline through a single correction.
 // No part of the batch is returned until its entire payload has been decoded.
 func (p *acpPlan) finishPrompt(ctx context.Context, c *acpClient, sink *acpSink, r *agyResult) error {
 	names := toolcall.NamesFromSpecs(p.chatReq.Tools)
@@ -26,18 +30,33 @@ func (p *acpPlan) finishPrompt(ctx context.Context, c *acpClient, sink *acpSink,
 	}
 
 	calls, err := toolcall.Parse(r.Response, names, true)
+	corrected := false
 	if err != nil {
-		if p.chatReq.maxOutput > 0 && r.Usage.OutputTokens >= p.chatReq.maxOutput {
-			return NewError(CodeRequestScoped, "agy exhausted max_output_tokens before it could correct the tool call", http.StatusBadGateway)
+		if err := p.correctionBudget(r); err != nil {
+			return err
 		}
-		calls, err = correctPromptCalls(ctx, c, sink, r, names, err)
+		calls, err = correctPromptCalls(ctx, c, sink, r, names, err.Error(), decodeCorrectionPrompt(err))
 		if err != nil {
 			return err
 		}
+		corrected = true
 	}
-	for _, call := range calls {
-		if !slices.Contains(names, call.Function.Name) {
-			return NewError(CodeRequestScoped, "agy returned an undeclared tool call", http.StatusBadGateway)
+	// Models trained on other agents reach for tools such as Grep or Glob that the
+	// client never advertised. Nothing was dispatched, so the same single correction
+	// can ask for the batch again with advertised tools only.
+	if unknown := undeclaredToolNames(calls, names); len(unknown) > 0 {
+		if corrected {
+			return undeclaredToolError(unknown)
+		}
+		if err := p.correctionBudget(r); err != nil {
+			return err
+		}
+		calls, err = correctPromptCalls(ctx, c, sink, r, names, "undeclared tools "+quoteToolNames(unknown), undeclaredCorrectionPrompt(unknown, names))
+		if err != nil {
+			return err
+		}
+		if unknown = undeclaredToolNames(calls, names); len(unknown) > 0 {
+			return undeclaredToolError(unknown)
 		}
 	}
 
@@ -45,11 +64,60 @@ func (p *acpPlan) finishPrompt(ctx context.Context, c *acpClient, sink *acpSink,
 	return p.chatReq.validateAnswer(*r)
 }
 
-func correctPromptCalls(ctx context.Context, c *acpClient, sink *acpSink, r *agyResult, names []string, cause error) ([]toolcall.Call, error) {
-	log.Printf("cpa-agy-relay: requesting one ACP tool call correction: %v", cause)
-	prompt := fmt.Sprintf("Your previous client tool call could not be decoded (%s). Nothing was dispatched. "+
+// correctionBudget refuses a correction once the first reply used up max_output_tokens;
+// the correction's output would only push the turn over the limit.
+func (p *acpPlan) correctionBudget(r *agyResult) error {
+	if p.chatReq.maxOutput > 0 && r.Usage.OutputTokens >= p.chatReq.maxOutput {
+		return NewError(CodeRequestScoped, "agy exhausted max_output_tokens before it could correct the tool call", http.StatusBadGateway)
+	}
+	return nil
+}
+
+func decodeCorrectionPrompt(cause error) string {
+	return fmt.Sprintf("Your previous client tool call could not be decoded (%s). Nothing was dispatched. "+
 		"Return the entire intended batch as one JSON array, without Markdown. Preserve the tool names, order and argument values. "+
 		"Double each literal backslash in JSON strings and use an object for each call's arguments. Do not execute any tools or add commentary.", cause)
+}
+
+func undeclaredCorrectionPrompt(unknown, names []string) string {
+	return fmt.Sprintf("Your previous client tool call used tools this client does not provide (%s). Nothing was dispatched. "+
+		"The tools available for this turn are %s. Return the entire intended batch as one JSON array, without Markdown, using only these tools. "+
+		"Replace each unavailable call with available tools that serve the same purpose, and keep the other calls, their order and argument values. "+
+		"Use an object for each call's arguments. Do not execute any tools or add commentary.", quoteToolNames(unknown), quoteToolNames(names))
+}
+
+// undeclaredToolNames lists each unadvertised name once, in call order.
+func undeclaredToolNames(calls []toolcall.Call, names []string) []string {
+	var unknown []string
+	for _, call := range calls {
+		name := call.Function.Name
+		if slices.Contains(names, name) {
+			continue
+		}
+		if len(name) > maxEchoedToolName {
+			name = strings.ToValidUTF8(name[:maxEchoedToolName], "")
+		}
+		if !slices.Contains(unknown, name) {
+			unknown = append(unknown, name)
+		}
+	}
+	return unknown
+}
+
+func undeclaredToolError(unknown []string) error {
+	return NewError(CodeRequestScoped, "agy returned an undeclared tool call after one correction: "+quoteToolNames(unknown), http.StatusBadGateway)
+}
+
+func quoteToolNames(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = strconv.Quote(name)
+	}
+	return strings.Join(quoted, ", ")
+}
+
+func correctPromptCalls(ctx context.Context, c *acpClient, sink *acpSink, r *agyResult, names []string, reason, prompt string) ([]toolcall.Call, error) {
+	log.Printf("cpa-agy-relay: requesting one ACP tool call correction: %s", reason)
 	blocks := []acpPromptBlock{{"type": "text", "text": prompt}}
 	// The first reply owns any client-visible commentary. Buffer the correction privately.
 	correction, err, _ := runACPTurn(ctx, c, r.ConversationID, sink, blocks, func(string) error { return nil })

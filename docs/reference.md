@@ -385,7 +385,7 @@ plugins:
       acp_tool_transport: prompt
 ```
 
-With `prompt` transport, send the complete current tool list on every request. When an explicit conversation ID matches a live session with the same instructions and tool policy, the relay can send `agy` just the active names, removals, and new or changed definitions. The relay checks returned calls against the current list. If it must reopen the session, it sends the full catalog.
+With `prompt` transport, send the complete current tool list on every request. When an explicit conversation ID matches a live session with the same instructions and tool policy, the relay can send `agy` just the active names, removals, and new or changed definitions. The relay checks returned calls against the current list. If a call names a tool outside that list, the relay asks the model once, in the same session, to resend the whole batch with listed tools only. Malformed tool-call JSON and unlisted names share this single correction per turn, and a corrected batch that still names an unlisted tool fails with a request-scoped HTTP 502. If it must reopen the session, it sends the full catalog.
 
 When agy advertises the ACP `turnUsage` capability (verified with agy 1.5.31), AgyRelay keeps cumulative token counts in memory for the current prompt. Each native MCP handoff reports the increase in input, cached input, output and reasoning tokens. Reasoning is part of output. When one generation calls several tools, only the first handoff reports that generation’s usage. The final response reports the remaining usage. Cancellation preserves counts already returned.
 

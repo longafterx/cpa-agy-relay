@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/longafterx/cpa-agy-relay/internal/toolcall"
 )
 
 func TestPromptToolRepair(t *testing.T) {
@@ -121,6 +124,10 @@ func TestPromptToolRepair(t *testing.T) {
 						if mcpErrorStatus(err) != 502 {
 							t.Fatalf("expected 502, got %v", err)
 						}
+						// A format repair spends the turn's only correction.
+						if tc.name == "undeclared on repair" && !strings.Contains(err.Error(), `after one correction: "unknown"`) {
+							t.Fatalf("error %q does not name the undeclared tool", err)
+						}
 						body.Status = "failed"
 					} else if err != nil {
 						t.Fatal(err)
@@ -192,5 +199,205 @@ func TestPromptToolRepair(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPromptUndeclaredToolRepair(t *testing.T) {
+	const commentary = "Searching.\n"
+	const fence = "```tool_calls\n"
+	const end = "\n```"
+	const batch = `[{"name":"lookup","arguments":{"text":"first"}},{"name":"lookup","arguments":{"text":"second"}}]`
+	valid := fence + batch + end
+	undeclared := commentary + fence + `[{"name":"lookup","arguments":{"text":"first"}},{"name":"Grep","arguments":{"pattern":"a"}},{"name":"Grep","arguments":{"pattern":"b"}}]` + end
+	resolvable := commentary + fence + `[{"name":"LOOKUP","arguments":{"text":"first"}},{"name":"functions.lookup","arguments":{"text":"second"}}]` + end
+
+	for _, tc := range []struct {
+		name, first, second, secondStop, errText string
+		maxOutput, prompts, calls                int
+		failure                                  bool
+	}{
+		{name: "corrected", first: undeclared, second: valid, prompts: 2, calls: 2},
+		{name: "corrected bare batch", first: undeclared, second: batch, prompts: 2, calls: 2},
+		{name: "resolved names need no correction", first: resolvable, prompts: 1, calls: 2},
+		{name: "still undeclared", first: undeclared, second: undeclared, prompts: 2, failure: true, errText: `after one correction: "Grep"`},
+		{name: "prose on correction", first: undeclared, second: "no tools needed", prompts: 2, failure: true},
+		{name: "broken correction", first: undeclared, second: fence + strings.TrimSuffix(batch, "]"), prompts: 2, failure: true},
+		{name: "correction truncated", first: undeclared, second: valid, secondStop: "max_tokens", prompts: 2, failure: true, errText: "correction was truncated"},
+		{name: "output budget spent", first: undeclared, second: valid, maxOutput: 4, prompts: 1, failure: true, errText: "exhausted max_output_tokens"},
+	} {
+		for _, mode := range []string{"stream", "nonstream"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				cfg, _, _, promptLog := setupFakeACP(t)
+				cfg.ACPToolTransport = "prompt"
+				SetConfig(cfg)
+				if tc.secondStop != "" {
+					t.Setenv("ACP_TEST_SECOND_STOP_REASON", tc.secondStop)
+				}
+				for env, reply := range map[string]string{"ACP_TEST_REPLY_FILE": tc.first, "ACP_TEST_SECOND_REPLY_FILE": tc.second} {
+					path := filepath.Join(t.TempDir(), "reply")
+					if err := os.WriteFile(path, mustRawText(t, reply), 0600); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv(env, path)
+				}
+				req := fallbackRequest(t, []json.RawMessage{json.RawMessage(`{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"text":{"type":"string"}}}}`)}, "auto")
+				if tc.maxOutput > 0 {
+					var wire map[string]any
+					if err := json.Unmarshal(req.Payload, &wire); err != nil {
+						t.Fatal(err)
+					}
+					wire["max_output_tokens"] = tc.maxOutput
+					payload, err := json.Marshal(wire)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Payload = payload
+				}
+				var body struct {
+					Status string
+					Output []struct {
+						Type, Name, Arguments string
+						Content               []struct{ Text string }
+					}
+					Usage struct {
+						Input  int `json:"input_tokens"`
+						Output int `json:"output_tokens"`
+					}
+				}
+				var visible strings.Builder
+				if mode == "stream" {
+					var closeErr error
+					req.output = StreamOutput{
+						Emit: func(_ string, frame []byte) error {
+							_, data, _ := strings.Cut(string(frame), "data: ")
+							var event struct {
+								Type, Delta string
+								Response    json.RawMessage
+							}
+							if err := json.Unmarshal([]byte(strings.TrimSpace(data)), &event); err != nil {
+								return err
+							}
+							switch event.Type {
+							case "response.output_text.delta":
+								visible.WriteString(event.Delta)
+							case "response.completed", "response.failed", "response.incomplete":
+								return json.Unmarshal(event.Response, &body)
+							case "response.function_call_arguments.delta":
+								if tc.failure {
+									t.Error("partial tool call emitted")
+								}
+							}
+							return nil
+						},
+						Close: func(_ string, err error) { closeErr = err },
+					}
+					executeStreamACP(req, cfg, agyOptions{HasTools: true})
+					// A failure before any streamed text closes the stream with the error
+					// instead of a response.failed event, so CPA can still answer with 502.
+					if closeErr != nil {
+						if !tc.failure || mcpErrorStatus(closeErr) != 502 || !strings.Contains(closeErr.Error(), tc.errText) {
+							t.Fatalf("stream closed with %v", closeErr)
+						}
+						body.Status = "failed"
+					}
+				} else {
+					resp, err := Execute(req)
+					switch {
+					case tc.failure:
+						if mcpErrorStatus(err) != 502 {
+							t.Fatalf("expected 502, got %v", err)
+						}
+						if !strings.Contains(err.Error(), tc.errText) {
+							t.Fatalf("error %q does not mention %q", err, tc.errText)
+						}
+						body.Status = "failed"
+					case err != nil:
+						t.Fatal(err)
+					default:
+						if err := json.Unmarshal(resp.Payload, &body); err != nil {
+							t.Fatal(err)
+						}
+						for _, item := range body.Output {
+							for _, part := range item.Content {
+								visible.WriteString(part.Text)
+							}
+						}
+					}
+				}
+				if tc.failure != (body.Status == "failed") {
+					t.Fatalf("status = %q", body.Status)
+				}
+				var calls []string
+				for _, item := range body.Output {
+					if item.Type != "function_call" {
+						continue
+					}
+					if item.Name != "lookup" {
+						t.Fatalf("dispatched %q", item.Name)
+					}
+					calls = append(calls, item.Arguments)
+				}
+				if len(calls) != tc.calls {
+					t.Fatalf("calls = %v", calls)
+				}
+				if !tc.failure {
+					if calls[0] != `{"text":"first"}` || calls[1] != `{"text":"second"}` {
+						t.Fatal(calls)
+					}
+					if body.Usage.Input != 15*tc.prompts || body.Usage.Output != 4*tc.prompts {
+						t.Fatalf("usage = %+v, want %d turns", body.Usage, tc.prompts)
+					}
+				}
+				// Only the first reply's commentary may reach the client; a correction stays
+				// private. A max_output_tokens request buffers its text instead of streaming it.
+				wantVisible := commentary
+				if tc.failure && (mode == "nonstream" || tc.maxOutput > 0) {
+					wantVisible = ""
+				}
+				if visible.String() != wantVisible {
+					t.Fatalf("visible text = %q, want %q", visible.String(), wantVisible)
+				}
+				log, err := os.ReadFile(promptLog)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines := strings.Split(strings.TrimSpace(string(log)), "\n")
+				if len(lines) != tc.prompts {
+					t.Fatalf("prompt count=%d, want %d", len(lines), tc.prompts)
+				}
+				sessions := make([]string, len(lines))
+				for i, line := range lines {
+					var rpc struct {
+						Params struct {
+							SessionID string
+							Prompt    []struct{ Text string }
+						}
+					}
+					if err := json.Unmarshal([]byte(line), &rpc); err != nil {
+						t.Fatal(err)
+					}
+					sessions[i] = rpc.Params.SessionID
+					if i == 1 {
+						p := rpc.Params.Prompt[0].Text
+						if strings.Count(p, `"Grep"`) != 1 || !strings.Contains(p, `available for this turn are "lookup"`) || !strings.Contains(p, "one JSON array") {
+							t.Fatalf("unexpected correction prompt %q", p)
+						}
+					}
+				}
+				if len(sessions) == 2 && sessions[0] != sessions[1] {
+					t.Fatalf("correction ran in session %q, want %q", sessions[1], sessions[0])
+				}
+			})
+		}
+	}
+}
+
+func TestUndeclaredToolNamesBounded(t *testing.T) {
+	call := func(name string) toolcall.Call { return toolcall.Call{Function: toolcall.Function{Name: name}} }
+	kept := strings.Repeat("a", maxEchoedToolName-1)
+	long := kept + "é and more" // the two-byte é straddles the limit
+	got := undeclaredToolNames([]toolcall.Call{call("lookup"), call("Grep"), call(long), call("Grep"), call(long + "!")}, []string{"lookup"})
+	if want := []string{"Grep", kept}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

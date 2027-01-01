@@ -4,6 +4,7 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+- Give prompt-transport tool calls one correction in the same session when the model names a tool outside the current list, instead of failing with HTTP 502 right away. Malformed tool-call JSON and unlisted names share this single correction per turn, and the final error names the unlisted tools.
 - Export both CPA native plugin ABIs in the standard library. CPA selects v2 when available and older hosts use v1. Both report Schema 6 and show the selected ABI on the accounts page.
 - Resume the original instance after a failed hot replacement, including when its idle ACP residents have already stopped. Build a standalone v1 fallback with `make package ABI=v1`.
 - Build with Go 1.26.10 or later and the official CLIProxyAPI v8.1.39 plugin SDK.
